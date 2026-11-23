@@ -322,6 +322,11 @@ export const actualizarGasto = async (id: string, datos: Partial<Gasto> | any) =
   await updateDoc(docRef, datos);
 };
 
+export const eliminarGasto = async (id: string) => {
+  const docRef = doc(db, 'gastos', id);
+  await deleteDoc(docRef);
+};
+
 // --- SERVICIOS DE TALLERES DE MEMORIA (VIERNES, 1:30 HS) ---
 export const guardarTallerMemoria = async (taller: any) => {
   const timestampHumano = obtenerFechaHoraActual();
@@ -397,6 +402,14 @@ export const obtenerMovimientosDireccion = async (): Promise<MovimientoDireccion
     id: d.id,
     ...d.data()
   } as MovimientoDireccion));
+};
+
+export const actualizarMovimientoDireccion = async (
+  id: string,
+  datos: Partial<MovimientoDireccion> | any
+) => {
+  const docRef = doc(db, 'privado_direccion', id);
+  await updateDoc(docRef, datos);
 };
 
 export const eliminarMovimientoDireccion = async (id: string) => {

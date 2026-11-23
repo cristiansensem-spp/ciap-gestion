@@ -14,6 +14,7 @@ import {
 import { 
   guardarMovimientoDireccion, 
   obtenerMovimientosDireccion, 
+  actualizarMovimientoDireccion,
   eliminarMovimientoDireccion,
   MovimientoDireccion 
 } from '../../lib/servicios';
@@ -37,7 +38,8 @@ import {
   Clock,
   UserCheck,
   Sparkles,
-  CreditCard
+  CreditCard,
+  Pencil
 } from 'lucide-react';
 
 interface TurnoPrivado {
@@ -97,12 +99,14 @@ export default function DireccionPrivadaModulo() {
   // Movimientos financieros privados
   const [movimientos, setMovimientos] = useState<MovimientoDireccion[]>([]);
   const [cargando, setCargando] = useState(false);
-  const [guardadoExito, setGuardadoExito] = useState(false);
+  const [guardadoExito, setGuardadoExito] = useState('');
+  const [editandoMovimientoId, setEditandoMovimientoId] = useState<string | null>(null);
 
   // Agenda de Pacientes Particulares
   const [turnosPrivados, setTurnosPrivados] = useState<TurnoPrivado[]>([]);
   const [cargandoTurnos, setCargandoTurnos] = useState(false);
-  const [turnoExito, setTurnoExito] = useState(false);
+  const [turnoExito, setTurnoExito] = useState('');
+  const [editandoTurnoId, setEditandoTurnoId] = useState<string | null>(null);
 
   // Filtros y buscador para la Agenda de Sandra
   const [filtroEstadoTurno, setFiltroEstadoTurno] = useState<'Todos' | 'Pendiente' | 'Cobrado'>('Todos');
@@ -305,7 +309,29 @@ export default function DireccionPrivadaModulo() {
     }, 1500);
   };
 
-  // Guardar Turno Privado de Sandra vinculando el Medio de Cobro
+  // Iniciar edición de Turno Privado
+  const handleIniciarEdicionTurno = (turno: TurnoPrivado) => {
+    setEditandoTurnoId(turno.id);
+    setPacienteTurnoNombre(turno.pacienteNombre);
+    setFechaTurnoPrivado(turno.fecha);
+    setHoraTurnoPrivado(turno.hora);
+    setModalidadTurnoPrivado(turno.modalidad);
+    setArancelTurnoPrivado(String(turno.arancel));
+    setCuentaTurnoPrivado(turno.cuentaDestino || 'Mercado Pago');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCancelarEdicionTurno = () => {
+    setEditandoTurnoId(null);
+    setPacienteTurnoNombre('');
+    setFechaTurnoPrivado(new Date().toISOString().slice(0, 10));
+    setHoraTurnoPrivado('17:00');
+    setModalidadTurnoPrivado('Presencial');
+    setArancelTurnoPrivado('20000');
+    setCuentaTurnoPrivado('Mercado Pago');
+  };
+
+  // Guardar o Actualizar Turno Privado de Sandra vinculando el Medio de Cobro
   const handleCrearTurnoPrivado = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pacienteTurnoNombre.trim()) return;
@@ -313,24 +339,37 @@ export default function DireccionPrivadaModulo() {
     const monto = Number(arancelTurnoPrivado) || 0;
     setCargandoTurnos(true);
     try {
-      await addDoc(collection(db, 'turnos_privados_direccion'), {
-        pacienteNombre: pacienteTurnoNombre.trim(),
-        fecha: fechaTurnoPrivado,
-        hora: horaTurnoPrivado,
-        modalidad: modalidadTurnoPrivado,
-        arancel: monto,
-        estado: 'Pendiente',
-        cuentaDestino: cuentaTurnoPrivado,
-        creadoEn: serverTimestamp()
-      });
+      if (editandoTurnoId) {
+        await updateDoc(doc(db, 'turnos_privados_direccion', editandoTurnoId), {
+          pacienteNombre: pacienteTurnoNombre.trim(),
+          fecha: fechaTurnoPrivado,
+          hora: horaTurnoPrivado,
+          modalidad: modalidadTurnoPrivado,
+          arancel: monto,
+          cuentaDestino: cuentaTurnoPrivado
+        });
+        handleCancelarEdicionTurno();
+        setTurnoExito('¡Turno actualizado con éxito!');
+      } else {
+        await addDoc(collection(db, 'turnos_privados_direccion'), {
+          pacienteNombre: pacienteTurnoNombre.trim(),
+          fecha: fechaTurnoPrivado,
+          hora: horaTurnoPrivado,
+          modalidad: modalidadTurnoPrivado,
+          arancel: monto,
+          estado: 'Pendiente',
+          cuentaDestino: cuentaTurnoPrivado,
+          creadoEn: serverTimestamp()
+        });
+        setPacienteTurnoNombre('');
+        setTurnoExito('¡Turno guardado en tu agenda privada!');
+      }
 
-      setPacienteTurnoNombre('');
-      setTurnoExito(true);
-      setTimeout(() => setTurnoExito(false), 3000);
+      setTimeout(() => setTurnoExito(''), 3000);
       await cargarTurnosPrivados();
     } catch (e) {
-      console.error('Error agendando turno particular:', e);
-      alert('No se pudo agendar el turno.');
+      console.error('Error guardando turno particular:', e);
+      alert('No se pudo guardar el turno.');
     } finally {
       setCargandoTurnos(false);
     }
@@ -366,6 +405,9 @@ export default function DireccionPrivadaModulo() {
     if (!confirm('¿Eliminar esta cita de tu agenda particular?')) return;
     try {
       await deleteDoc(doc(db, 'turnos_privados_direccion', id));
+      if (editandoTurnoId === id) {
+        handleCancelarEdicionTurno();
+      }
       await cargarTurnosPrivados();
     } catch (e) {
       console.error('Error eliminando turno:', e);
@@ -417,7 +459,26 @@ export default function DireccionPrivadaModulo() {
     setModalNuevaCat(false);
   };
 
-  // Guardar Movimiento Manual en Finanzas
+  // Iniciar edición de Movimiento Privado
+  const handleIniciarEdicionMovimiento = (mov: MovimientoDireccion) => {
+    setEditandoMovimientoId(mov.id);
+    setTipo(mov.tipo);
+    setCategoria(mov.subtipo || (mov.tipo === 'Ingreso' ? 'Paciente Propio' : 'Varios'));
+    setDetalle(mov.detalle || '');
+    setImporte(String(mov.importe || ''));
+    setFecha(mov.fecha || new Date().toISOString().slice(0, 10));
+    setCuenta(mov.cuenta || 'Mercado Pago');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleCancelarEdicionMovimiento = () => {
+    setEditandoMovimientoId(null);
+    setDetalle('');
+    setImporte('');
+    setFecha(new Date().toISOString().slice(0, 10));
+  };
+
+  // Guardar o Actualizar Movimiento Manual en Finanzas
   const handleSubmitMovimiento = async (e: React.FormEvent) => {
     e.preventDefault();
     const monto = Number(importe);
@@ -425,20 +486,27 @@ export default function DireccionPrivadaModulo() {
 
     setCargando(true);
     try {
-      await guardarMovimientoDireccion({
+      const payload = {
         tipo,
         subtipo: categoria as any,
         detalle: detalle.trim(),
         importe: monto,
         fecha,
         cuenta
-      });
+      };
 
-      setDetalle('');
-      setImporte('');
-      setGuardadoExito(true);
-      setTimeout(() => setGuardadoExito(false), 3000);
+      if (editandoMovimientoId) {
+        await actualizarMovimientoDireccion(editandoMovimientoId, payload);
+        handleCancelarEdicionMovimiento();
+        setGuardadoExito('¡Registro actualizado con éxito!');
+      } else {
+        await guardarMovimientoDireccion(payload);
+        setDetalle('');
+        setImporte('');
+        setGuardadoExito('¡Registro guardado en tu libro privado!');
+      }
 
+      setTimeout(() => setGuardadoExito(''), 3000);
       await cargarDatosFinanzas();
     } catch (e) {
       console.error('Error guardando movimiento:', e);
@@ -452,6 +520,9 @@ export default function DireccionPrivadaModulo() {
     if (!confirm('¿Eliminar este registro privado?')) return;
     try {
       await eliminarMovimientoDireccion(id);
+      if (editandoMovimientoId === id) {
+        handleCancelarEdicionMovimiento();
+      }
       await cargarDatosFinanzas();
     } catch (e) {
       console.error('Error al eliminar registro:', e);
@@ -483,6 +554,8 @@ export default function DireccionPrivadaModulo() {
   }, [movimientos, mesSeleccionado]);
 
   const balanceNeto = totalIngresos - totalEgresos;
+
+  const listaCategoriasActiva = tipo === 'Ingreso' ? categoriasIngreso : categoriasEgreso;
 
   // PANTALLA DE BLOQUEO POR PIN
   if (!desbloqueado) {
@@ -710,22 +783,43 @@ export default function DireccionPrivadaModulo() {
       {solapaActiva === 'agenda' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start animate-in fade-in duration-150">
           
-          {/* Formulario para Agendar Turno Privado */}
-          <div className="xl:col-span-5 bg-white border border-[#E8E3DA] rounded-3xl p-6 shadow-xs xl:sticky xl:top-24 space-y-4">
-            <div className="flex items-center gap-3 pb-4 border-b border-[#F0EBE3]">
-              <div className="w-9 h-9 rounded-2xl bg-[#A8532F] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <Calendar className="w-4 h-4" />
+          {/* Formulario para Agendar / Editar Turno Privado */}
+          <div className={`xl:col-span-5 bg-white border rounded-3xl p-6 shadow-xs xl:sticky xl:top-24 space-y-4 transition-all ${
+            editandoTurnoId ? 'border-[#223D30] ring-2 ring-[#223D30]/20' : 'border-[#E8E3DA]'
+          }`}>
+            <div className="flex items-center justify-between pb-4 border-b border-[#F0EBE3]">
+              <div className="flex items-center gap-3">
+                <div className={`w-9 h-9 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-xs ${
+                  editandoTurnoId ? 'bg-[#223D30]' : 'bg-[#A8532F]'
+                }`}>
+                  {editandoTurnoId ? <Pencil className="w-4 h-4" /> : <Calendar className="w-4 h-4" />}
+                </div>
+                <div>
+                  <h3 className="text-sm font-bold text-[#1E2923]">
+                    {editandoTurnoId ? 'Editar Turno Particular' : 'Agendar Paciente Propio'}
+                  </h3>
+                  <p className="text-[11px] text-[#6F7D74]">
+                    {editandoTurnoId ? 'Modificando cita agendada' : 'Solo visible para vos (Dirección)'}
+                  </p>
+                </div>
               </div>
-              <div>
-                <h3 className="text-sm font-bold text-[#1E2923]">Agendar Paciente Propio</h3>
-                <p className="text-[11px] text-[#6F7D74]">Solo visible para vos (Dirección)</p>
-              </div>
+
+              {editandoTurnoId && (
+                <button
+                  type="button"
+                  onClick={handleCancelarEdicionTurno}
+                  className="flex items-center gap-1 text-[11px] font-bold text-zinc-500 hover:text-zinc-800 bg-[#FAF8F5] border border-[#DDD6CC] px-2.5 py-1 rounded-xl cursor-pointer transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancelar</span>
+                </button>
+              )}
             </div>
 
             {turnoExito && (
               <div className="p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-2xl text-xs font-semibold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
-                <span>¡Turno guardado en tu agenda privada!</span>
+                <span>{turnoExito}</span>
               </div>
             )}
 
@@ -826,7 +920,11 @@ export default function DireccionPrivadaModulo() {
                 disabled={cargandoTurnos}
                 className="w-full mt-2 py-3 bg-[#223D30] hover:bg-[#182C22] text-white rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer disabled:opacity-50"
               >
-                {cargandoTurnos ? 'Agendando...' : 'Guardar Cita en Mi Agenda'}
+                {cargandoTurnos
+                  ? 'Guardando...'
+                  : editandoTurnoId
+                  ? 'Guardar Cambios del Turno'
+                  : 'Guardar Cita en Mi Agenda'}
               </button>
             </form>
           </div>
@@ -922,11 +1020,16 @@ export default function DireccionPrivadaModulo() {
               ) : (
                 turnosFiltrados.map((turno) => {
                   const yaCobrado = turno.estado === 'Cobrado';
+                  const estaEditandoEste = editandoTurnoId === turno.id;
 
                   return (
                     <div
                       key={turno.id}
-                      className="border border-[#EFECE6] bg-[#FCFBF9] hover:bg-white rounded-2xl p-4 transition-all shadow-2xs space-y-2"
+                      className={`border rounded-2xl p-4 transition-all shadow-2xs space-y-2 ${
+                        estaEditandoEste
+                          ? 'border-[#223D30] bg-emerald-50/30 ring-1 ring-[#223D30]'
+                          : 'border-[#EFECE6] bg-[#FCFBF9] hover:bg-white'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
@@ -960,7 +1063,7 @@ export default function DireccionPrivadaModulo() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-2 shrink-0">
+                        <div className="flex items-center gap-1.5 shrink-0">
                           {!yaCobrado ? (
                             <button
                               type="button"
@@ -980,9 +1083,22 @@ export default function DireccionPrivadaModulo() {
 
                           <button
                             type="button"
+                            onClick={() => handleIniciarEdicionTurno(turno)}
+                            title="Editar turno"
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              estaEditandoEste
+                                ? 'bg-[#223D30] text-white'
+                                : 'hover:bg-[#EFECE6] text-zinc-500 hover:text-[#223D30]'
+                            }`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => handleEliminarTurnoPrivado(turno.id)}
                             title="Eliminar turno"
-                            className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-500 hover:text-rose-600 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
@@ -1002,56 +1118,104 @@ export default function DireccionPrivadaModulo() {
       {solapaActiva === 'finanzas' && (
         <div className="grid grid-cols-1 xl:grid-cols-12 gap-6 items-start animate-in fade-in duration-150">
           
-          {/* FORMULARIO DE REGISTRO FINANCIERO */}
-          <div className="xl:col-span-5 bg-white border border-[#E8E3DA] rounded-3xl p-6 shadow-xs xl:sticky xl:top-24 space-y-4">
-            <div className="flex items-center justify-between pb-4 border-b border-[#F0EBE3]">
+          {/* FORMULARIO DE REGISTRO / EDICIÓN FINANCIERA */}
+          <div className={`xl:col-span-5 bg-white border rounded-3xl p-6 shadow-xs xl:sticky xl:top-24 space-y-4 transition-all ${
+            editandoMovimientoId ? 'border-[#223D30] ring-2 ring-[#223D30]/20' : 'border-[#E8E3DA]'
+          }`}>
+            <div className="flex items-center justify-between gap-2 pb-4 border-b border-[#F0EBE3] flex-wrap">
               <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-2xl bg-[#A8532F] text-white flex items-center justify-center shrink-0 shadow-xs">
-                  <DollarSign className="w-4 h-4" />
+                <div className={`w-9 h-9 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-xs ${
+                  editandoMovimientoId ? 'bg-[#223D30]' : 'bg-[#A8532F]'
+                }`}>
+                  {editandoMovimientoId ? <Pencil className="w-4 h-4" /> : <DollarSign className="w-4 h-4" />}
                 </div>
                 <div>
-                  <h3 className="text-sm font-bold text-[#1E2923]">Asentar Movimiento</h3>
-                  <p className="text-[11px] text-[#6F7D74]">Podés cargar en el día o al cierre de semana</p>
+                  <h3 className="text-sm font-bold text-[#1E2923]">
+                    {editandoMovimientoId ? 'Editar Movimiento' : 'Asentar Movimiento'}
+                  </h3>
+                  <p className="text-[11px] text-[#6F7D74]">
+                    {editandoMovimientoId ? 'Modificando registro existente' : 'Podés cargar en el día o al cierre de semana'}
+                  </p>
                 </div>
               </div>
 
-              {/* Selector Rápido: Ingreso vs Egreso */}
-              <div className="flex items-center bg-[#FAF8F5] border border-[#DDD6CC] p-1 rounded-xl text-xs font-semibold">
+              {editandoMovimientoId ? (
                 <button
                   type="button"
-                  onClick={() => {
-                    setTipo('Ingreso');
-                    setCategoria(categoriasIngreso[0] || 'Paciente Propio');
-                  }}
-                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                    tipo === 'Ingreso' ? 'bg-[#223D30] text-white shadow-2xs' : 'text-[#6F7D74]'
-                  }`}
+                  onClick={handleCancelarEdicionMovimiento}
+                  className="flex items-center gap-1 text-[11px] font-bold text-zinc-500 hover:text-zinc-800 bg-[#FAF8F5] border border-[#DDD6CC] px-2.5 py-1 rounded-xl cursor-pointer transition-colors"
                 >
-                  + Ingreso
+                  <X className="w-3.5 h-3.5" />
+                  <span>Cancelar</span>
                 </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setTipo('Egreso');
-                    setCategoria(categoriasEgreso[0] || 'Madre');
-                  }}
-                  className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
-                    tipo === 'Egreso' ? 'bg-rose-700 text-white shadow-2xs' : 'text-[#6F7D74]'
-                  }`}
-                >
-                  - Gasto
-                </button>
-              </div>
+              ) : (
+                /* Selector Rápido: Ingreso vs Egreso */
+                <div className="flex items-center bg-[#FAF8F5] border border-[#DDD6CC] p-1 rounded-xl text-xs font-semibold">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTipo('Ingreso');
+                      setCategoria(categoriasIngreso[0] || 'Paciente Propio');
+                    }}
+                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                      tipo === 'Ingreso' ? 'bg-[#223D30] text-white shadow-2xs' : 'text-[#6F7D74]'
+                    }`}
+                  >
+                    + Ingreso
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTipo('Egreso');
+                      setCategoria(categoriasEgreso[0] || 'Madre');
+                    }}
+                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                      tipo === 'Egreso' ? 'bg-rose-700 text-white shadow-2xs' : 'text-[#6F7D74]'
+                    }`}
+                  >
+                    - Gasto
+                  </button>
+                </div>
+              )}
             </div>
 
             {guardadoExito && (
               <div className="p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-2xl text-xs font-semibold flex items-center gap-2">
                 <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
-                <span>¡Registro guardado en tu libro privado!</span>
+                <span>{guardadoExito}</span>
               </div>
             )}
 
             <form onSubmit={handleSubmitMovimiento} className="space-y-3.5">
+              {editandoMovimientoId && (
+                <div className="flex items-center bg-[#FAF8F5] border border-[#DDD6CC] p-1 rounded-xl text-xs font-semibold w-fit">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTipo('Ingreso');
+                      setCategoria(categoriasIngreso[0] || 'Paciente Propio');
+                    }}
+                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                      tipo === 'Ingreso' ? 'bg-[#223D30] text-white shadow-2xs' : 'text-[#6F7D74]'
+                    }`}
+                  >
+                    + Ingreso
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTipo('Egreso');
+                      setCategoria(categoriasEgreso[0] || 'Madre');
+                    }}
+                    className={`px-3 py-1 rounded-lg transition-all cursor-pointer ${
+                      tipo === 'Egreso' ? 'bg-rose-700 text-white shadow-2xs' : 'text-[#6F7D74]'
+                    }`}
+                  >
+                    - Gasto
+                  </button>
+                </div>
+              )}
+
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="text-[11px] font-bold uppercase tracking-wider text-[#3C4A42]">
@@ -1072,7 +1236,10 @@ export default function DireccionPrivadaModulo() {
                   onChange={(e) => setCategoria(e.target.value)}
                   className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-bold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] cursor-pointer"
                 >
-                  {(tipo === 'Ingreso' ? categoriasIngreso : categoriasEgreso).map((cat) => (
+                  {!listaCategoriasActiva.includes(categoria) && categoria && (
+                    <option value={categoria}>{categoria}</option>
+                  )}
+                  {listaCategoriasActiva.map((cat) => (
                     <option key={cat} value={cat}>
                       {cat}
                     </option>
@@ -1152,10 +1319,18 @@ export default function DireccionPrivadaModulo() {
                 type="submit"
                 disabled={cargando}
                 className={`w-full mt-2 py-3 text-white rounded-xl text-xs font-bold transition-all shadow-md cursor-pointer disabled:opacity-50 ${
-                  tipo === 'Ingreso' ? 'bg-[#223D30] hover:bg-[#182C22]' : 'bg-[#A8532F] hover:bg-[#914524]'
+                  editandoMovimientoId
+                    ? 'bg-[#223D30] hover:bg-[#182C22]'
+                    : tipo === 'Ingreso'
+                    ? 'bg-[#223D30] hover:bg-[#182C22]'
+                    : 'bg-[#A8532F] hover:bg-[#914524]'
                 }`}
               >
-                {cargando ? 'Guardando...' : `Registrar ${tipo} Privado`}
+                {cargando
+                  ? 'Guardando...'
+                  : editandoMovimientoId
+                  ? 'Guardar Cambios'
+                  : `Registrar ${tipo} Privado`}
               </button>
             </form>
           </div>
@@ -1240,11 +1415,16 @@ export default function DireccionPrivadaModulo() {
               ) : (
                 movimientosFiltrados.map((mov) => {
                   const esIngreso = mov.tipo === 'Ingreso';
+                  const estaEditandoEste = editandoMovimientoId === mov.id;
 
                   return (
                     <div
                       key={mov.id}
-                      className="border border-[#EFECE6] bg-[#FCFBF9] hover:bg-white rounded-2xl p-4 transition-all shadow-2xs space-y-2"
+                      className={`border rounded-2xl p-4 transition-all shadow-2xs space-y-2 ${
+                        estaEditandoEste
+                          ? 'border-[#223D30] bg-emerald-50/30 ring-1 ring-[#223D30]'
+                          : 'border-[#EFECE6] bg-[#FCFBF9] hover:bg-white'
+                      }`}
                     >
                       <div className="flex items-start justify-between gap-3">
                         <div>
@@ -1267,8 +1447,8 @@ export default function DireccionPrivadaModulo() {
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-3 shrink-0">
-                          <span className={`text-base font-bold font-mono ${
+                        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+                          <span className={`text-base font-bold font-mono mr-1 ${
                             esIngreso ? 'text-emerald-700' : 'text-rose-700'
                           }`}>
                             {esIngreso ? '+' : '-'} $ {(mov.importe || 0).toLocaleString('es-AR')}
@@ -1276,9 +1456,22 @@ export default function DireccionPrivadaModulo() {
 
                           <button
                             type="button"
+                            onClick={() => handleIniciarEdicionMovimiento(mov)}
+                            title="Editar registro"
+                            className={`p-1.5 rounded-lg transition-colors cursor-pointer ${
+                              estaEditandoEste
+                                ? 'bg-[#223D30] text-white'
+                                : 'hover:bg-[#EFECE6] text-zinc-500 hover:text-[#223D30]'
+                            }`}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                          </button>
+
+                          <button
+                            type="button"
                             onClick={() => handleEliminarMovimiento(mov.id)}
                             title="Eliminar registro"
-                            className="p-1 rounded-lg hover:bg-rose-50 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-500 hover:text-rose-600 transition-colors cursor-pointer"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>

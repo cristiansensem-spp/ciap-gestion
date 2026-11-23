@@ -5,6 +5,7 @@ import {
   guardarGasto, 
   obtenerGastos, 
   actualizarGasto,
+  eliminarGasto,
   CONCEPTOS_DEFAULT 
 } from '../../lib/servicios';
 import { Gasto, CuentaDestino } from '../../types';
@@ -23,7 +24,8 @@ import {
   Edit2,
   Check,
   X,
-  CalendarDays
+  CalendarDays,
+  Trash2
 } from 'lucide-react';
 
 export default function GastosModulo() {
@@ -159,6 +161,20 @@ export default function GastosModulo() {
       alert('No se pudieron guardar las modificaciones.');
     } finally {
       setGuardandoEdicion(false);
+    }
+  };
+
+  const handleEliminarGasto = async (gasto: Gasto) => {
+    if (!window.confirm(`¿Estás segura de que deseás eliminar el gasto "${gasto.concepto}" por $${(gasto.importe || 0).toLocaleString('es-AR')}?`)) return;
+    try {
+      await eliminarGasto(gasto.id);
+      if (gastoEditandoId === gasto.id) {
+        setGastoEditandoId(null);
+      }
+      await cargarGastos();
+    } catch (error) {
+      console.error('Error eliminando gasto:', error);
+      alert('No se pudo eliminar el gasto.');
     }
   };
 
@@ -507,10 +523,19 @@ export default function GastosModulo() {
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2 shrink-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         <span className="text-sm sm:text-base font-bold font-mono text-[#A8532F]">
                           - $ {(gasto.importe || 0).toLocaleString('es-AR')}
                         </span>
+
+                        <button
+                          type="button"
+                          onClick={() => handleEliminarGasto(gasto)}
+                          title="Eliminar gasto"
+                          className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
 
                         <button
                           type="button"
@@ -532,17 +557,27 @@ export default function GastosModulo() {
                       <div className="mt-3 pt-2.5 border-t border-[#F0EBE3]">
                         {!estaEditando ? (
                           <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="text-[#5C6B61] italic truncate max-w-[80%]">
+                            <span className="text-[#5C6B61] italic truncate max-w-[70%]">
                               {gasto.notaDetalle ? `"${gasto.notaDetalle}"` : 'Sin nota de detalle'}
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => iniciarEdicion(gasto)}
-                              className="text-[#A8532F] font-semibold flex items-center gap-1 hover:underline cursor-pointer text-[11px]"
-                            >
-                              <Edit2 className="w-3 h-3" />
-                              <span>Corregir</span>
-                            </button>
+                            <div className="flex items-center gap-3 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => iniciarEdicion(gasto)}
+                                className="text-[#A8532F] font-semibold flex items-center gap-1 hover:underline cursor-pointer text-[11px]"
+                              >
+                                <Edit2 className="w-3 h-3" />
+                                <span>Corregir</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleEliminarGasto(gasto)}
+                                className="text-rose-600 font-semibold flex items-center gap-1 hover:underline cursor-pointer text-[11px]"
+                              >
+                                <Trash2 className="w-3 h-3" />
+                                <span>Eliminar</span>
+                              </button>
+                            </div>
                           </div>
                         ) : (
                           /* PANEL DE EDICIÓN */
