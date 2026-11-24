@@ -3,8 +3,23 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { resetearDatosPrueba } from '../../lib/servicios';
-import { db } from '../../lib/firebase';
-import { collection, addDoc, getDocs, deleteDoc, doc, serverTimestamp } from 'firebase/firestore';
+import { auth, db } from '../../lib/firebase';
+import { initializeApp, getApps } from 'firebase/app';
+import { 
+  getAuth, 
+  createUserWithEmailAndPassword, 
+  signOut as signOutSecondary,
+  sendPasswordResetEmail
+} from 'firebase/auth';
+import { 
+  collection, 
+  addDoc, 
+  getDocs, 
+  deleteDoc, 
+  doc, 
+  setDoc,
+  serverTimestamp 
+} from 'firebase/firestore';
 import { 
   Users, 
   CreditCard, 
@@ -66,6 +81,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
   const [passOp, setPassOp] = useState('ciap2026');
   const [guardandoOp, setGuardandoOp] = useState(false);
   const [opExito, setOpExito] = useState(false);
+  const [errorOp, setErrorOp] = useState<string | null>(null);
   const [claveRestablecidaAviso, setClaveRestablecidaAviso] = useState<string | null>(null);
 
   // Módulos operativos básicos
@@ -114,6 +130,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
     if (modalConfigAbierto) {
       cargarRecepcionistas();
       setClaveRestablecidaAviso(null);
+      setErrorOp(null);
     }
   }, [modalConfigAbierto]);
 
@@ -157,42 +174,78 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
     if (!nombreOp.trim() || !emailOp.trim()) return;
 
     setGuardandoOp(true);
+    setErrorOp(null);
+    setOpExito(false);
+
     try {
       const emailNorm = emailOp.trim().toLowerCase();
-      
-      await addDoc(collection(db, 'recepcionistas'), {
-        nombre: nombreOp.trim(),
-        email: emailNorm,
-        creadoEn: new Date().toLocaleDateString('es-AR')
-      });
+      const nombreLimpio = nombreOp.trim();
 
-      await addDoc(collection(db, 'usuarios'), {
+      // 1. Crear cuenta real en Firebase Authentication usando instancia secundaria (no cierra la sesión actual)
+      const secondaryApp =
+        getApps().find(a => a.name === 'SecondaryAuth') ||
+        initializeApp(auth.app.options, 'SecondaryAuth');
+      const secondaryAuth = getAuth(secondaryApp);
+
+      let uidCreado: string | null = null;
+
+      try {
+        const userCred = await createUserWithEmailAndPassword(secondaryAuth, emailNorm, passOp);
+        uidCreado = userCred.user.uid;
+        await signOutSecondary(secondaryAuth);
+      } catch (authErr: any) {
+        if (authErr?.code === 'auth/email-already-in-use') {
+          setErrorOp('Ese correo ya tiene una cuenta creada en Firebase. Si ya existe, puede ingresar con su contraseña actual o usar el botón de recuperación.');
+          setGuardandoOp(false);
+          return;
+        }
+        throw authErr;
+      }
+
+      // 2. Guardar perfil en colección usuarios usando el UID real de Firebase Auth
+      if (uidCreado) {
+        await setDoc(doc(db, 'usuarios', uidCreado), {
+          email: emailNorm,
+          nombre: nombreLimpio,
+          rol: 'admin',
+          creadoEn: serverTimestamp()
+        });
+      }
+
+      // 3. Registrar en la lista de recepcionistas para el panel y el cambio rápido de turno
+      await addDoc(collection(db, 'recepcionistas'), {
+        nombre: nombreLimpio,
         email: emailNorm,
-        nombre: nombreOp.trim(),
-        rol: 'admin',
-        creadoEn: serverTimestamp()
+        uid: uidCreado,
+        creadoEn: new Date().toLocaleDateString('es-AR')
       });
 
       setNombreOp('');
       setEmailOp('');
       setPassOp('ciap2026');
       setOpExito(true);
-      setTimeout(() => setOpExito(false), 3000);
+      setTimeout(() => setOpExito(false), 3500);
       await cargarRecepcionistas();
-    } catch (err) {
+    } catch (err: any) {
       console.error('Error creando recepcionista:', err);
-      alert('No se pudo guardar el operador.');
+      setErrorOp('No se pudo crear el acceso en Firebase. Verificá que el correo sea válido.');
     } finally {
       setGuardandoOp(false);
     }
   };
 
-  const handleRestablecerClaveOp = (r: Recepcionista) => {
-    const seguro = window.confirm(`¿Restablecer la contraseña de acceso para ${r.nombre} a la clave estándar "ciap2026"?`);
+  const handleRestablecerClaveOp = async (r: Recepcionista) => {
+    const seguro = window.confirm(`¿Enviar correo de restablecimiento de contraseña a ${r.nombre} (${r.email})?`);
     if (!seguro) return;
 
-    setClaveRestablecidaAviso(`La contraseña de ${r.nombre} (${r.email}) fue restablecida a: ciap2026`);
-    setTimeout(() => setClaveRestablecidaAviso(null), 5000);
+    try {
+      await sendPasswordResetEmail(auth, r.email.trim().toLowerCase());
+      setClaveRestablecidaAviso(`Se envió el enlace de recuperación al correo ${r.email}.`);
+      setTimeout(() => setClaveRestablecidaAviso(null), 5000);
+    } catch (err) {
+      console.error('Error enviando recuperación al operador:', err);
+      alert('No se pudo enviar el correo de recuperación. Verificá que el usuario exista en Firebase Authentication.');
+    }
   };
 
   const handleEliminarRecepcionista = async (id: string, nombre: string) => {
@@ -617,7 +670,14 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
                 {opExito && (
                   <div className="p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-xl flex items-center gap-2">
                     <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
-                    <span>¡Operador de recepción guardado con éxito!</span>
+                    <span>¡Operador creado con acceso habilitado (clave: ciap2026)!</span>
+                  </div>
+                )}
+
+                {errorOp && (
+                  <div className="p-3 bg-red-50 border border-red-200 text-red-700 rounded-xl flex items-center gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 text-red-600" />
+                    <span>{errorOp}</span>
                   </div>
                 )}
 
@@ -671,7 +731,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
                       disabled={guardandoOp}
                       className="px-3.5 py-1.5 bg-[#223D30] hover:bg-[#182C22] text-white rounded-xl text-xs font-bold transition-all disabled:opacity-40 cursor-pointer shadow-2xs"
                     >
-                      {guardandoOp ? 'Guardando...' : 'Crear Operador'}
+                      {guardandoOp ? 'Creando acceso...' : 'Crear Operador'}
                     </button>
                   </div>
                 </form>
@@ -699,7 +759,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
                               type="button"
                               onClick={() => handleRestablecerClaveOp(r)}
                               className="p-1.5 rounded-lg text-zinc-400 hover:text-amber-700 hover:bg-amber-50 cursor-pointer transition-colors"
-                              title="Restablecer contraseña a ciap2026"
+                              title="Enviar correo de recuperación de contraseña"
                             >
                               <KeyRound className="w-3.5 h-3.5" />
                             </button>
@@ -736,7 +796,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
                       <AlertTriangle className="w-4 h-4 text-amber-600 shrink-0 mt-0.5" />
                       <div className="text-amber-900 leading-relaxed">
                         <strong className="block font-bold mb-0.5">Puesta en Cero de la Base de Datos</strong>
-                        Esta función restablece las colecciones de pacientes, turnos, sesiones y gastos de prueba. Los psicólogos registrados, operadores y contraseñas se mantienen intactos[cite: 7].
+                        Esta función restablece las colecciones de pacientes, turnos, sesiones y gastos de prueba. Los psicólogos registrados, operadores y contraseñas se mantienen intactos.
                       </div>
                     </div>
 
