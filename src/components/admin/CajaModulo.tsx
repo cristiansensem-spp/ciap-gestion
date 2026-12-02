@@ -63,8 +63,10 @@ export default function CajaModulo() {
   const [comprobanteCobro, setComprobanteCobro] = useState('');
   const [procesandoCobro, setProcesandoCobro] = useState(false);
 
-  // Modal de Liquidación de los Viernes
+  // Modal de Liquidación (en el momento o cierre de viernes)
   const [modalLiquidacionAbierto, setModalLiquidacionAbierto] = useState(false);
+  const [profesionalALiquidar, setProfesionalALiquidar] = useState<{ id: string; nombre: string } | null>(null);
+  const [sesionesSeleccionadasLiquidacion, setSesionesSeleccionadasLiquidacion] = useState<string[]>([]);
   const [cuentaLiquidacionSalida, setCuentaLiquidacionSalida] = useState<CuentaDestino>('Santander');
   const [comprobanteLiquidacion, setComprobanteLiquidacion] = useState('');
   const [procesandoLiquidacion, setProcesandoLiquidacion] = useState(false);
@@ -218,7 +220,6 @@ export default function CajaModulo() {
         importe: Number(importe),
         estadoPago: cobrarInmediato ? 'Cobrado' : 'Pendiente',
         tipoServicio: esAlquiler ? 'AlquilerConsultorio' : 'Sesion',
-        // Si es alquiler de consultorio, el 100% queda para CIAP (no se liquida 60% al profesional)
         liquidada: esAlquiler ? true : false,
         operador: operadorActual
       };
@@ -333,7 +334,6 @@ export default function CajaModulo() {
     });
   }, [sesiones, mesSeleccionado, filtroProfesional, profesionalFiltroObj]);
 
-  // Gastos del período para calcular el Saldo Neto Real (Ingresos - Egresos)
   const gastosParaMetricas = useMemo(() => {
     return gastos.filter(g => {
       if (mesSeleccionado !== 'TODOS') {
@@ -368,7 +368,6 @@ export default function CajaModulo() {
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
   }, [sesionesParaMetricas]);
 
-  // Totales ingresados y netos por cada una de las 4 cuentas
   const calcularPorCuenta = (cuenta: CuentaDestino) => {
     const ingresos = sesionesParaMetricas
       .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === cuenta)
@@ -386,8 +385,8 @@ export default function CajaModulo() {
   const datosMercadoPago = useMemo(() => calcularPorCuenta('Mercado Pago'), [sesionesParaMetricas, gastosParaMetricas]);
   const datosEfectivo = useMemo(() => calcularPorCuenta('Efectivo'), [sesionesParaMetricas, gastosParaMetricas]);
 
-  // Sesiones cobradas pendientes de liquidar (excluye Alquiler de Consultorio)
-  const sesionesPendientesLiquidacion = useMemo(() => {
+  // Sesiones pendientes del profesional filtrado arriba (para el botón superior)
+  const sesionesPendientesFiltroSuperior = useMemo(() => {
     if (!profesionalFiltroObj) return [];
     return sesiones.filter(s => {
       const esDelProf = s.profesionalId === profesionalFiltroObj.id || s.profesionalNombre === profesionalFiltroObj.nombre;
@@ -396,37 +395,84 @@ export default function CajaModulo() {
     });
   }, [sesiones, profesionalFiltroObj]);
 
+  const netoEstimadoBanner = useMemo(() => {
+    const bruto = sesionesPendientesFiltroSuperior.reduce((acc, curr) => acc + (curr.importe || 0), 0);
+    return Math.round((bruto * 60) / 100);
+  }, [sesionesPendientesFiltroSuperior]);
+
+  // Todas las sesiones cobradas pendientes de liquidar del profesional activo en el modal
+  const sesionesDisponiblesEnModal = useMemo(() => {
+    if (!profesionalALiquidar) return [];
+    return sesiones.filter(s => {
+      const esDelProf = s.profesionalId === profesionalALiquidar.id || s.profesionalNombre === profesionalALiquidar.nombre;
+      const esAlquiler = (s as any).tipoServicio === 'AlquilerConsultorio';
+      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !esAlquiler;
+    });
+  }, [sesiones, profesionalALiquidar]);
+
+  // Abrir modal masivo (desde el banner superior) con todas tildadas por defecto
+  const handleAbrirModalMasivo = () => {
+    if (!profesionalFiltroObj || sesionesPendientesFiltroSuperior.length === 0) return;
+    setProfesionalALiquidar({ id: profesionalFiltroObj.id, nombre: profesionalFiltroObj.nombre });
+    setSesionesSeleccionadasLiquidacion(sesionesPendientesFiltroSuperior.map(s => s.id));
+    setCuentaLiquidacionSalida(sesionesPendientesFiltroSuperior[0]?.cuentaDestino || 'Santander');
+    setComprobanteLiquidacion('');
+    setModalLiquidacionAbierto(true);
+  };
+
+  // Abrir modal puntual (desde el botón "Liquidar ahora" de una tarjeta presencial)
+  const handleAbrirModalSesionUnica = (sesion: Sesion) => {
+    setProfesionalALiquidar({ id: sesion.profesionalId, nombre: sesion.profesionalNombre });
+    setSesionesSeleccionadasLiquidacion([sesion.id]);
+    setCuentaLiquidacionSalida(sesion.cuentaDestino || 'Efectivo');
+    setComprobanteLiquidacion('Liquidación en el momento');
+    setModalLiquidacionAbierto(true);
+  };
+
+  const toggleSeleccionSesionLiquidacion = (id: string) => {
+    setSesionesSeleccionadasLiquidacion(prev =>
+      prev.includes(id) ? prev.filter(item => item !== id) : [...prev, id]
+    );
+  };
+
+  // Totales dinámicos según las sesiones tildadas en el modal
+  const sesionesElegidasParaLiquidar = useMemo(() => {
+    return sesionesDisponiblesEnModal.filter(s => sesionesSeleccionadasLiquidacion.includes(s.id));
+  }, [sesionesDisponiblesEnModal, sesionesSeleccionadasLiquidacion]);
+
   const totalRecaudadoParaLiquidar = useMemo(() => {
-    return sesionesPendientesLiquidacion.reduce((acc, curr) => acc + (curr.importe || 0), 0);
-  }, [sesionesPendientesLiquidacion]);
+    return sesionesElegidasParaLiquidar.reduce((acc, curr) => acc + (curr.importe || 0), 0);
+  }, [sesionesElegidasParaLiquidar]);
 
   const porcentajeProf = 60;
   const netoTransferir = Math.round((totalRecaudadoParaLiquidar * porcentajeProf) / 100);
   const retencionCiap = totalRecaudadoParaLiquidar - netoTransferir;
 
   const handleEjecutarLiquidacion = async () => {
-    if (!profesionalFiltroObj || sesionesPendientesLiquidacion.length === 0) return;
+    if (!profesionalALiquidar || sesionesElegidasParaLiquidar.length === 0) return;
 
     setProcesandoLiquidacion(true);
     try {
-      const ids = sesionesPendientesLiquidacion.map(s => s.id);
+      const ids = sesionesElegidasParaLiquidar.map(s => s.id);
       await liquidarSesionesProfesional(
         ids,
         {
-          id: profesionalFiltroObj.id,
-          nombre: profesionalFiltroObj.nombre,
+          id: profesionalALiquidar.id,
+          nombre: profesionalALiquidar.nombre,
           porcentaje: porcentajeProf
         },
         totalRecaudadoParaLiquidar,
         netoTransferir,
         cuentaLiquidacionSalida,
-        comprobanteLiquidacion.trim() || 'Transf. Viernes Honorarios'
+        comprobanteLiquidacion.trim() || 'Liquidación Honorarios'
       );
 
       setLiquidacionExito(true);
       setTimeout(async () => {
         setLiquidacionExito(false);
         setModalLiquidacionAbierto(false);
+        setProfesionalALiquidar(null);
+        setSesionesSeleccionadasLiquidacion([]);
         setComprobanteLiquidacion('');
         await cargarDatos();
       }, 1500);
@@ -484,7 +530,7 @@ export default function CajaModulo() {
             </p>
           </div>
 
-          {/* Totales Globales, Saldo Neto y Botón Liquidar Viernes */}
+          {/* Totales Globales, Saldo Neto y Botón Liquidar Honorarios */}
           <div className="flex items-center gap-2.5 flex-wrap">
             <div className="bg-[#2D4D3D] px-3.5 py-2 rounded-2xl border border-[#3C614E]">
               <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200 block">
@@ -525,14 +571,14 @@ export default function CajaModulo() {
             {profesionalFiltroObj && (
               <button
                 type="button"
-                onClick={() => setModalLiquidacionAbierto(true)}
-                disabled={sesionesPendientesLiquidacion.length === 0}
+                onClick={handleAbrirModalMasivo}
+                disabled={sesionesPendientesFiltroSuperior.length === 0}
                 className="flex items-center gap-2 px-4 py-2.5 bg-[#A8532F] hover:bg-[#914524] text-white rounded-2xl text-xs font-bold tracking-wide transition-all shadow-md hover:shadow-lg disabled:opacity-40 cursor-pointer"
               >
                 <Receipt className="w-4 h-4" />
                 <span>
-                  {sesionesPendientesLiquidacion.length > 0 
-                    ? `Liquidar Viernes ($${netoTransferir.toLocaleString('es-AR')})` 
+                  {sesionesPendientesFiltroSuperior.length > 0 
+                    ? `Liquidar Honorarios ($${netoEstimadoBanner.toLocaleString('es-AR')})` 
                     : 'Honorarios al Día'}
                 </span>
               </button>
@@ -747,7 +793,6 @@ export default function CajaModulo() {
           <form onSubmit={handleSubmit} className="space-y-3.5">
             
             {tipoRegistro === 'Sesion' ? (
-              /* BUSCADOR PREDICTIVO DE PACIENTE */
               <div className="relative" ref={dropdownRef}>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
                   Paciente de Admisión
@@ -831,7 +876,6 @@ export default function CajaModulo() {
                 )}
               </div>
             ) : (
-              /* CONCEPTO DE ALQUILER DE CONSULTORIO */
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
                   Concepto / Franja de Alquiler
@@ -927,7 +971,6 @@ export default function CajaModulo() {
               </div>
             </div>
 
-            {/* ATENDIDO POR */}
             <div className="flex items-center justify-between text-[11px] text-[#6F7D74] pt-1 px-1">
               <span className="flex items-center gap-1 font-medium">
                 <UserCheck className="w-3.5 h-3.5 text-[#223D30]" />
@@ -1155,7 +1198,6 @@ export default function CajaModulo() {
                           )}
                         </div>
 
-                        {/* LÍNEA DE DETALLE */}
                         <div className="flex items-center gap-2 mt-1 text-[11px] text-[#6F7D74] font-mono flex-wrap">
                           <span>Psic: <strong className="text-[#1E2923] font-sans">{sesion.profesionalNombre}</strong></span>
                           <span>•</span>
@@ -1228,9 +1270,22 @@ export default function CajaModulo() {
                               <span>•</span>
                               <span>Comp: <strong className="font-mono text-[#1E2923]">{sesion.numeroComprobante || 'S/N'}</strong></span>
                             </div>
-                            <span className="text-[10px] text-[#8C9B91] font-mono">
-                              {sesion.fechaCobro || 'Cobrado'}
-                            </span>
+
+                            <div className="flex items-center gap-2.5">
+                              {!esAlquiler && !yaLiquidada && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleAbrirModalSesionUnica(sesion)}
+                                  className="px-2.5 py-1 bg-[#A8532F] hover:bg-[#914524] text-white text-[11px] font-bold rounded-lg transition-all cursor-pointer shadow-2xs flex items-center gap-1"
+                                >
+                                  <Receipt className="w-3 h-3" />
+                                  <span>Liquidar ahora (60%)</span>
+                                </button>
+                              )}
+                              <span className="text-[10px] text-[#8C9B91] font-mono">
+                                {sesion.fechaCobro || 'Cobrado'}
+                              </span>
+                            </div>
                           </div>
                         ) : (
                           <div>
@@ -1319,8 +1374,8 @@ export default function CajaModulo() {
 
       </div>
 
-      {/* MODAL DE LIQUIDACIÓN DE LOS VIERNES CON DESGLOSE SESIÓN POR SESIÓN */}
-      {modalLiquidacionAbierto && profesionalFiltroObj && (
+      {/* MODAL DE LIQUIDACIÓN CON SELECCIÓN INDIVIDUAL (EN EL MOMENTO O VIERNES) */}
+      {modalLiquidacionAbierto && profesionalALiquidar && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white border border-[#E8E3DA] rounded-3xl p-6 sm:p-7 max-w-xl w-full shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             
@@ -1331,10 +1386,10 @@ export default function CajaModulo() {
                 </div>
                 <div>
                   <h3 className="text-sm font-bold text-[#1E2923]">
-                    Liquidación de Honorarios · Viernes
+                    Liquidación de Honorarios (En el día o Viernes)
                   </h3>
                   <p className="text-[11px] text-[#6F7D74]">
-                    Profesional: <strong className="text-[#1E2923]">{profesionalFiltroObj.nombre}</strong>
+                    Profesional: <strong className="text-[#1E2923]">{profesionalALiquidar.nombre}</strong>
                   </p>
                 </div>
               </div>
@@ -1351,36 +1406,71 @@ export default function CajaModulo() {
                 <CheckCircle2 className="w-10 h-10 text-[#1E5C38] mx-auto" />
                 <h4 className="text-sm font-bold text-[#1E5C38]">¡Liquidación asentada con éxito!</h4>
                 <p className="text-xs text-[#2E8B57]">
-                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado automáticamente en Gastos Operativos y descontado del saldo de {cuentaLiquidacionSalida}.
+                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado automáticamente en Gastos Operativos y descontado de {cuentaLiquidacionSalida}.
                 </p>
               </div>
             ) : (
               <div className="space-y-4 text-xs">
                 
-                {/* LISTA DESGLOSADA DE SESIONES INCLUIDAS EN LA LIQUIDACIÓN */}
+                {/* LISTA DESGLOSADA CON CHECKBOX PARA ELEGIR QUÉ PACIENTES LIQUIDAR */}
                 <div className="space-y-1.5">
-                  <div className="flex items-center justify-between">
+                  <div className="flex items-center justify-between flex-wrap gap-1">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#3C4A42]">
-                      Detalle de sesiones a liquidar ({sesionesPendientesLiquidacion.length})
+                      Tildá los pacientes a liquidar ({sesionesElegidasParaLiquidar.length} de {sesionesDisponiblesEnModal.length})
                     </span>
-                    <span className="text-[10px] text-[#6F7D74]">
-                      60% Prof. / 40% CIAP
-                    </span>
+                    <div className="flex items-center gap-2 text-[10px] font-bold">
+                      <button
+                        type="button"
+                        onClick={() => setSesionesSeleccionadasLiquidacion(sesionesDisponiblesEnModal.map(s => s.id))}
+                        className="text-[#223D30] hover:underline cursor-pointer"
+                      >
+                        Tildar todos
+                      </button>
+                      <span className="text-zinc-300">|</span>
+                      <button
+                        type="button"
+                        onClick={() => setSesionesSeleccionadasLiquidacion([])}
+                        className="text-[#A8532F] hover:underline cursor-pointer"
+                      >
+                        Destildar todos
+                      </button>
+                    </div>
                   </div>
 
-                  <div className="max-h-44 overflow-y-auto border border-[#DDD6CC] rounded-2xl divide-y divide-[#EFECE6] bg-[#FCFBF9]">
-                    {sesionesPendientesLiquidacion.map((s) => {
+                  <div className="max-h-48 overflow-y-auto border border-[#DDD6CC] rounded-2xl divide-y divide-[#EFECE6] bg-[#FCFBF9]">
+                    {sesionesDisponiblesEnModal.map((s) => {
+                      const estaTildada = sesionesSeleccionadasLiquidacion.includes(s.id);
                       const parteProf = Math.round((s.importe || 0) * 0.6);
+
                       return (
-                        <div key={s.id} className="p-2.5 flex items-center justify-between gap-2 text-[11px]">
-                          <div className="min-w-0">
-                            <span className="font-bold text-[#1E2923] block truncate">
-                              {s.pacienteNombre}
-                            </span>
-                            <span className="text-[10px] text-[#6F7D74] font-mono">
-                              {s.fecha} · Ingresó en <strong className="text-[#1E2923] font-sans">{s.cuentaDestino || 'Caja'}</strong>
-                            </span>
+                        <label
+                          key={s.id}
+                          className={`p-2.5 flex items-center justify-between gap-2.5 text-[11px] cursor-pointer transition-colors ${
+                            estaTildada ? 'bg-white' : 'opacity-55 bg-[#F7F5F0]'
+                          }`}
+                        >
+                          <div className="flex items-center gap-2.5 min-w-0">
+                            <input
+                              type="checkbox"
+                              checked={estaTildada}
+                              onChange={() => toggleSeleccionSesionLiquidacion(s.id)}
+                              className="w-4 h-4 rounded text-[#223D30] focus:ring-0 cursor-pointer shrink-0"
+                            />
+                            <div className="min-w-0">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-bold text-[#1E2923] truncate">
+                                  {s.pacienteNombre}
+                                </span>
+                                <span className="text-[9px] px-1.5 py-0.2 rounded bg-[#EFECE6] text-[#4A554E] font-semibold shrink-0">
+                                  {s.modalidad}
+                                </span>
+                              </div>
+                              <span className="text-[10px] text-[#6F7D74] font-mono block">
+                                {s.fecha} · Ingresó en <strong className="text-[#1E2923] font-sans">{s.cuentaDestino || 'Caja'}</strong>
+                              </span>
+                            </div>
                           </div>
+
                           <div className="text-right shrink-0 font-mono">
                             <span className="text-[#6F7D74] block text-[10px]">
                               Cobrado: ${(s.importe || 0).toLocaleString('es-AR')}
@@ -1389,16 +1479,16 @@ export default function CajaModulo() {
                               Prof (60%): ${parteProf.toLocaleString('es-AR')}
                             </span>
                           </div>
-                        </div>
+                        </label>
                       );
                     })}
                   </div>
                 </div>
 
-                {/* Desglose de Cálculo Total */}
+                {/* Desglose de Cálculo Total según lo tildado */}
                 <div className="bg-[#FAF8F5] border border-[#DDD6CC] rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
-                    <span className="text-[#6F7D74]">Total Recaudado en Cuentas:</span>
+                    <span className="text-[#6F7D74]">Total Recaudado (Sesiones tildadas):</span>
                     <span className="font-mono font-bold text-[#1E2923]">$ {totalRecaudadoParaLiquidar.toLocaleString('es-AR')}</span>
                   </div>
 
@@ -1408,7 +1498,7 @@ export default function CajaModulo() {
                   </div>
 
                   <div className="pt-2 border-t border-[#DDD6CC] flex items-center justify-between text-sm">
-                    <span className="font-bold text-[#1E2923]">Neto a Transferir (60%):</span>
+                    <span className="font-bold text-[#1E2923]">Neto a Entregar / Transferir (60%):</span>
                     <span className="font-mono font-bold text-[#223D30] text-base">
                       $ {netoTransferir.toLocaleString('es-AR')}
                     </span>
@@ -1419,17 +1509,17 @@ export default function CajaModulo() {
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold uppercase text-[#3C4A42] mb-1">
-                      Cuenta desde donde se transfiere
+                      Cuenta desde donde sale el dinero
                     </label>
                     <select
                       value={cuentaLiquidacionSalida}
                       onChange={(e) => setCuentaLiquidacionSalida(e.target.value as CuentaDestino)}
                       className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold cursor-pointer"
                     >
+                      <option value="Efectivo">Efectivo (Caja Física)</option>
                       <option value="Santander">Banco Santander</option>
                       <option value="Banco Ciudad">Banco Ciudad</option>
                       <option value="Mercado Pago">Mercado Pago</option>
-                      <option value="Efectivo">Efectivo (Caja Física)</option>
                     </select>
                   </div>
 
@@ -1441,7 +1531,7 @@ export default function CajaModulo() {
                       type="text"
                       value={comprobanteLiquidacion}
                       onChange={(e) => setComprobanteLiquidacion(e.target.value)}
-                      placeholder="Ej: Transf. 984512"
+                      placeholder="Ej: Efectivo en mano / Transf. 984512"
                       className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs"
                     />
                   </div>
@@ -1457,12 +1547,16 @@ export default function CajaModulo() {
                   </button>
                   <button
                     type="button"
-                    disabled={procesandoLiquidacion || sesionesPendientesLiquidacion.length === 0}
+                    disabled={procesandoLiquidacion || sesionesElegidasParaLiquidar.length === 0}
                     onClick={handleEjecutarLiquidacion}
                     className="flex items-center gap-1.5 px-4 py-2 bg-[#223D30] hover:bg-[#182C22] text-white rounded-xl text-xs font-bold transition-all disabled:opacity-40 cursor-pointer shadow-xs"
                   >
                     <Check className="w-3.5 h-3.5" />
-                    <span>{procesandoLiquidacion ? 'Asentando egreso...' : 'Confirmar y Asentar en Gastos'}</span>
+                    <span>
+                      {procesandoLiquidacion 
+                        ? 'Asentando...' 
+                        : `Liquidar ${sesionesElegidasParaLiquidar.length} ${sesionesElegidasParaLiquidar.length === 1 ? 'sesión' : 'sesiones'} ($${netoTransferir.toLocaleString('es-AR')})`}
+                    </span>
                   </button>
                 </div>
 
