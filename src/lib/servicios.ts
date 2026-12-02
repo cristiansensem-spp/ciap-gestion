@@ -214,12 +214,13 @@ export const guardarSesion = async (
     importe: Number(sesion.importe),
     estadoPago: sesion.estadoPago,
     tipoServicio: sesion.tipoServicio || 'Sesion',
-    liquidada: false,
+    liquidada: sesion.liquidada ?? false,
     fechaRegistro: timestampHumano,
     fechaIso: new Date().toISOString(),
     creadoEn: serverTimestamp()
   };
 
+  if (sesion.operador) datosLimpios.operador = sesion.operador;
   if (sesion.etapaCobro) datosLimpios.etapaCobro = sesion.etapaCobro;
   if (sesion.cuentaDestino) datosLimpios.cuentaDestino = sesion.cuentaDestino;
   if (sesion.metodoPago) datosLimpios.metodoPago = sesion.metodoPago;
@@ -258,6 +259,11 @@ export const cobrarSesion = async (
 export const rectificarSesion = async (sesionId: string, datos: Partial<Sesion> | any) => {
   const docRef = doc(db, 'sesiones', sesionId);
   await updateDoc(docRef, datos);
+};
+
+export const eliminarSesion = async (id: string) => {
+  const docRef = doc(db, 'sesiones', id);
+  await deleteDoc(docRef);
 };
 
 // Liquidación de los viernes: 60% profesional y 40% retención CIAP

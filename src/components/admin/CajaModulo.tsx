@@ -6,11 +6,13 @@ import {
   guardarSesion, 
   obtenerSesiones, 
   cobrarSesion, 
+  eliminarSesion,
   obtenerPacientes, 
   obtenerProfesionales,
+  obtenerGastos,
   liquidarSesionesProfesional 
 } from '../../lib/servicios';
-import { Sesion, Paciente, CuentaDestino, MetodoPago, Modalidad, Profesional } from '../../types';
+import { Sesion, Paciente, Gasto, CuentaDestino, MetodoPago, Modalidad, Profesional } from '../../types';
 import { 
   CreditCard, 
   CheckCircle2, 
@@ -31,13 +33,17 @@ import {
   BadgeCheck,
   Receipt,
   X,
-  UserCheck
+  UserCheck,
+  Trash2,
+  DoorOpen,
+  User
 } from 'lucide-react';
 
 export default function CajaModulo() {
   const { user } = useAuth();
 
   const [sesiones, setSesiones] = useState<Sesion[]>([]);
+  const [gastos, setGastos] = useState<Gasto[]>([]);
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [profesionales, setProfesionales] = useState<Profesional[]>([]);
   const [busqueda, setBusqueda] = useState('');
@@ -78,7 +84,11 @@ export default function CajaModulo() {
 
   const [mesSeleccionado, setMesSeleccionado] = useState<string>(mesActualKey);
 
-  // Formulario Asentar Sesión
+  // Tipo de ingreso: Sesión con Paciente vs Alquiler de Consultorio (Profesional)
+  const [tipoRegistro, setTipoRegistro] = useState<'Sesion' | 'AlquilerConsultorio'>('Sesion');
+  const [detalleAlquiler, setDetalleAlquiler] = useState('Alquiler de Consultorio (1 módulo)');
+
+  // Formulario Asentar Sesión / Alquiler
   const [pacienteSeleccionadoId, setPacienteSeleccionadoId] = useState('');
   const [profesionalId, setProfesionalId] = useState('');
   const [modalidad, setModalidad] = useState<Modalidad>('Presencial');
@@ -102,14 +112,16 @@ export default function CajaModulo() {
 
   const cargarDatos = async () => {
     try {
-      const [dataSesiones, dataPacientes, dataProfesionales] = await Promise.all([
+      const [dataSesiones, dataPacientes, dataProfesionales, dataGastos] = await Promise.all([
         obtenerSesiones(),
         obtenerPacientes(),
-        obtenerProfesionales()
+        obtenerProfesionales(),
+        obtenerGastos()
       ]);
       setSesiones(dataSesiones.sort((a, b) => (b.fechaIso || '').localeCompare(a.fechaIso || '')));
       setPacientes(dataPacientes);
       setProfesionales(dataProfesionales);
+      setGastos(dataGastos);
 
       if (dataPacientes.length > 0 && !pacienteSeleccionadoId) {
         setPacienteSeleccionadoId(dataPacientes[0].id);
@@ -184,24 +196,30 @@ export default function CajaModulo() {
     e.preventDefault();
     if (!importe || isNaN(Number(importe))) return;
 
+    const esAlquiler = tipoRegistro === 'AlquilerConsultorio';
     const pacienteObj = pacientes.find(p => p.id === pacienteSeleccionadoId);
     const profObj = profesionales.find(p => p.id === profesionalId) || profesionales[0];
 
-    const nombrePaciente = pacienteObj ? `${pacienteObj.nombre} ${pacienteObj.apellido}` : 'Paciente General';
-    const nombreProf = profObj ? profObj.nombre : 'Psicólogo CIAP';
+    const nombreProf = profObj ? profObj.nombre : 'Profesional CIAP';
+    const nombreConcepto = esAlquiler
+      ? `${detalleAlquiler.trim() || 'Alquiler de Consultorio'} · ${nombreProf}`
+      : (pacienteObj ? `${pacienteObj.nombre} ${pacienteObj.apellido}` : 'Paciente General');
 
     setCargando(true);
     try {
       const nuevaSesion: any = {
-        pacienteId: pacienteSeleccionadoId || 'sin-id',
-        pacienteNombre: nombrePaciente,
+        pacienteId: esAlquiler ? 'alquiler-consultorio' : (pacienteSeleccionadoId || 'sin-id'),
+        pacienteNombre: nombreConcepto,
         profesionalId: profObj ? profObj.id : profesionalId,
         profesionalNombre: nombreProf,
         fecha: fechaTurno,
         hora: horaTurno,
-        modalidad,
+        modalidad: esAlquiler ? 'Presencial' : modalidad,
         importe: Number(importe),
         estadoPago: cobrarInmediato ? 'Cobrado' : 'Pendiente',
+        tipoServicio: esAlquiler ? 'AlquilerConsultorio' : 'Sesion',
+        // Si es alquiler de consultorio, el 100% queda para CIAP (no se liquida 60% al profesional)
+        liquidada: esAlquiler ? true : false,
         operador: operadorActual
       };
 
@@ -221,8 +239,8 @@ export default function CajaModulo() {
 
       await cargarDatos();
     } catch (error) {
-      console.error('Error guardando sesión:', error);
-      alert('Error al registrar la sesión.');
+      console.error('Error guardando movimiento:', error);
+      alert('Error al registrar el movimiento en caja.');
     } finally {
       setCargando(false);
     }
@@ -240,6 +258,25 @@ export default function CajaModulo() {
       alert('No se pudo asentar el cobro.');
     } finally {
       setProcesandoCobro(false);
+    }
+  };
+
+  const handleEliminarSesion = async (sesion: Sesion) => {
+    const avisoLiquidada = sesion.liquidada && (sesion as any).tipoServicio !== 'AlquilerConsultorio'
+      ? '\n\n⚠️ ATENCIÓN: Esta sesión ya figura como LIQUIDADA. Si la eliminás acá, recordá revisar Gastos Operativos si ya se transfirió el honorario.'
+      : '';
+
+    const confirmado = window.confirm(
+      `¿Estás seguro/a de eliminar el registro de "${sesion.pacienteNombre}" por $${(sesion.importe || 0).toLocaleString('es-AR')}?${avisoLiquidada}`
+    );
+    if (!confirmado) return;
+
+    try {
+      await eliminarSesion(sesion.id);
+      await cargarDatos();
+    } catch (error) {
+      console.error('Error eliminando registro de caja:', error);
+      alert('No se pudo eliminar el movimiento.');
     }
   };
 
@@ -296,11 +333,34 @@ export default function CajaModulo() {
     });
   }, [sesiones, mesSeleccionado, filtroProfesional, profesionalFiltroObj]);
 
+  // Gastos del período para calcular el Saldo Neto Real (Ingresos - Egresos)
+  const gastosParaMetricas = useMemo(() => {
+    return gastos.filter(g => {
+      if (mesSeleccionado !== 'TODOS') {
+        const gMes = (g.fechaIso || '').slice(0, 7);
+        if (gMes !== mesSeleccionado) return false;
+      }
+      if (filtroProfesional !== 'TODOS' && profesionalFiltroObj) {
+        const coincideId = (g as any).profesionalId === profesionalFiltroObj.id;
+        const coincideNombre = (g as any).profesionalNombre === profesionalFiltroObj.nombre ||
+          (g.notaDetalle || '').includes(profesionalFiltroObj.nombre);
+        if (!coincideId && !coincideNombre) return false;
+      }
+      return true;
+    });
+  }, [gastos, mesSeleccionado, filtroProfesional, profesionalFiltroObj]);
+
   const totalCobrado = useMemo(() => {
     return sesionesParaMetricas
       .filter(s => s.estadoPago === 'Cobrado')
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
   }, [sesionesParaMetricas]);
+
+  const totalEgresosPeriodo = useMemo(() => {
+    return gastosParaMetricas.reduce((acc, curr) => acc + (curr.importe || 0), 0);
+  }, [gastosParaMetricas]);
+
+  const saldoNetoReal = totalCobrado - totalEgresosPeriodo;
 
   const totalPendiente = useMemo(() => {
     return sesionesParaMetricas
@@ -308,35 +368,31 @@ export default function CajaModulo() {
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
   }, [sesionesParaMetricas]);
 
-  const totalSantander = useMemo(() => {
-    return sesionesParaMetricas
-      .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === 'Santander')
+  // Totales ingresados y netos por cada una de las 4 cuentas
+  const calcularPorCuenta = (cuenta: CuentaDestino) => {
+    const ingresos = sesionesParaMetricas
+      .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === cuenta)
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
-  }, [sesionesParaMetricas]);
 
-  const totalCiudad = useMemo(() => {
-    return sesionesParaMetricas
-      .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === 'Banco Ciudad')
+    const egresos = gastosParaMetricas
+      .filter(g => g.cuentaSalida === cuenta)
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
-  }, [sesionesParaMetricas]);
 
-  const totalMercadoPago = useMemo(() => {
-    return sesionesParaMetricas
-      .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === 'Mercado Pago')
-      .reduce((acc, curr) => acc + (curr.importe || 0), 0);
-  }, [sesionesParaMetricas]);
+    return { ingresos, egresos, neto: ingresos - egresos };
+  };
 
-  const totalEfectivo = useMemo(() => {
-    return sesionesParaMetricas
-      .filter(s => s.estadoPago === 'Cobrado' && s.cuentaDestino === 'Efectivo')
-      .reduce((acc, curr) => acc + (curr.importe || 0), 0);
-  }, [sesionesParaMetricas]);
+  const datosSantander = useMemo(() => calcularPorCuenta('Santander'), [sesionesParaMetricas, gastosParaMetricas]);
+  const datosCiudad = useMemo(() => calcularPorCuenta('Banco Ciudad'), [sesionesParaMetricas, gastosParaMetricas]);
+  const datosMercadoPago = useMemo(() => calcularPorCuenta('Mercado Pago'), [sesionesParaMetricas, gastosParaMetricas]);
+  const datosEfectivo = useMemo(() => calcularPorCuenta('Efectivo'), [sesionesParaMetricas, gastosParaMetricas]);
 
+  // Sesiones cobradas pendientes de liquidar (excluye Alquiler de Consultorio)
   const sesionesPendientesLiquidacion = useMemo(() => {
     if (!profesionalFiltroObj) return [];
     return sesiones.filter(s => {
       const esDelProf = s.profesionalId === profesionalFiltroObj.id || s.profesionalNombre === profesionalFiltroObj.nombre;
-      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada;
+      const esAlquiler = (s as any).tipoServicio === 'AlquilerConsultorio';
+      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !esAlquiler;
     });
   }, [sesiones, profesionalFiltroObj]);
 
@@ -398,7 +454,7 @@ export default function CajaModulo() {
   return (
     <div className="space-y-6">
       
-      {/* BANNER CIAP CON DESGLOSE MULTICUENTA */}
+      {/* BANNER CIAP CON DESGLOSE MULTICUENTA Y BALANCE NETO */}
       <div className="bg-[#223D30] text-white rounded-3xl p-6 sm:p-7 shadow-xs space-y-5">
         
         <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-5 pb-4 border-b border-[#345343]">
@@ -424,27 +480,45 @@ export default function CajaModulo() {
               Caja y Cobranzas Multicuenta
             </h2>
             <p className="text-xs sm:text-sm text-[#C8D6CF] mt-1 max-w-2xl">
-              Trazabilidad en tiempo real de ingresos por banco y caja física para auditoría y liquidaciones.
+              Trazabilidad en tiempo real de ingresos, egresos por liquidaciones/gastos y saldo neto disponible.
             </p>
           </div>
 
-          {/* Totales Globales y Botón Liquidar Viernes */}
-          <div className="flex items-center gap-3 flex-wrap">
-            <div className="bg-[#2D4D3D] px-4 py-2.5 rounded-2xl border border-[#3C614E]">
+          {/* Totales Globales, Saldo Neto y Botón Liquidar Viernes */}
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <div className="bg-[#2D4D3D] px-3.5 py-2 rounded-2xl border border-[#3C614E]">
               <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200 block">
-                Pendiente de Cobro
+                Pendiente Cobro
               </span>
-              <span className="text-sm sm:text-base font-bold font-mono text-amber-300">
+              <span className="text-sm font-bold font-mono text-amber-300">
                 $ {totalPendiente.toLocaleString('es-AR')}
               </span>
             </div>
 
-            <div className="bg-[#1A2E24] px-5 py-2.5 rounded-2xl border border-[#2D4D3D]">
-              <span className="text-[10px] font-bold tracking-wider uppercase text-[#E3A382] block">
-                Total Cobrado Real
+            <div className="bg-[#2D4D3D] px-3.5 py-2 rounded-2xl border border-[#3C614E]">
+              <span className="text-[10px] font-bold tracking-wider uppercase text-[#C8D6CF] block">
+                Total Ingresado
               </span>
-              <span className="text-lg sm:text-xl font-bold font-mono text-white">
+              <span className="text-sm font-bold font-mono text-white">
                 $ {totalCobrado.toLocaleString('es-AR')}
+              </span>
+            </div>
+
+            <div className="bg-[#2D4D3D] px-3.5 py-2 rounded-2xl border border-[#3C614E]">
+              <span className="text-[10px] font-bold tracking-wider uppercase text-rose-200 block">
+                Egresos / Liq.
+              </span>
+              <span className="text-sm font-bold font-mono text-rose-300">
+                - $ {totalEgresosPeriodo.toLocaleString('es-AR')}
+              </span>
+            </div>
+
+            <div className="bg-[#1A2E24] px-4 py-2 rounded-2xl border border-emerald-500/40">
+              <span className="text-[10px] font-bold tracking-wider uppercase text-emerald-300 block">
+                Saldo Neto Real
+              </span>
+              <span className="text-base sm:text-lg font-bold font-mono text-emerald-200">
+                $ {saldoNetoReal.toLocaleString('es-AR')}
               </span>
             </div>
 
@@ -466,66 +540,106 @@ export default function CajaModulo() {
           </div>
         </div>
 
-        {/* CÁPSULAS DE LAS 4 CUENTAS */}
+        {/* CÁPSULAS DE LAS 4 CUENTAS (INGRESO VS SALDO NETO) */}
         <div>
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#C8D6CF]">
               {profesionalFiltroObj 
-                ? `Fondos ingresados de ${profesionalFiltroObj.nombre} por cuenta:` 
-                : 'Fondos ingresados por cuenta (Total Centro CIAP):'}
+                ? `Balance de ${profesionalFiltroObj.nombre} por cuenta:` 
+                : 'Balance por cuenta (Ingresos - Egresos = Saldo Real):'}
             </span>
             <span className="text-[10px] text-[#A0B5AA] hidden sm:inline">
-              Base auditable para transferencias bancarias
+              Descuenta automáticamente liquidaciones y gastos abonados desde cada cuenta
             </span>
           </div>
 
           <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
             <div className="bg-[#284638] border border-[#385B49] rounded-2xl p-3">
-              <div className="flex items-center gap-2 mb-1">
-                <div className="w-5 h-5 rounded-lg bg-[#E20613]/20 flex items-center justify-center text-[#FF6B6B]">
-                  <Building className="w-3 h-3" />
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 rounded-lg bg-[#E20613]/20 flex items-center justify-center text-[#FF6B6B]">
+                    <Building className="w-3 h-3" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#E8F0EC]">Santander</span>
                 </div>
-                <span className="text-[11px] font-semibold text-[#E8F0EC]">Santander</span>
+                <span className="text-[10px] font-mono text-[#A0B5AA]">
+                  Ing: ${datosSantander.ingresos.toLocaleString('es-AR')}
+                </span>
               </div>
               <span className="text-base sm:text-lg font-bold font-mono text-white block">
-                $ {totalSantander.toLocaleString('es-AR')}
+                $ {datosSantander.neto.toLocaleString('es-AR')}
               </span>
+              {datosSantander.egresos > 0 && (
+                <span className="text-[10px] font-mono text-rose-300 block">
+                  Egresos: -${datosSantander.egresos.toLocaleString('es-AR')}
+                </span>
+              )}
             </div>
 
             <div className="bg-[#284638] border border-[#385B49] rounded-2xl p-3">
-              <div className="flex items-center gap-2 mb-1">
-                <div className="w-5 h-5 rounded-lg bg-sky-500/20 flex items-center justify-center text-sky-300">
-                  <Landmark className="w-3 h-3" />
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 rounded-lg bg-sky-500/20 flex items-center justify-center text-sky-300">
+                    <Landmark className="w-3 h-3" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#E8F0EC]">Banco Ciudad</span>
                 </div>
-                <span className="text-[11px] font-semibold text-[#E8F0EC]">Banco Ciudad</span>
+                <span className="text-[10px] font-mono text-[#A0B5AA]">
+                  Ing: ${datosCiudad.ingresos.toLocaleString('es-AR')}
+                </span>
               </div>
               <span className="text-base sm:text-lg font-bold font-mono text-white block">
-                $ {totalCiudad.toLocaleString('es-AR')}
+                $ {datosCiudad.neto.toLocaleString('es-AR')}
               </span>
+              {datosCiudad.egresos > 0 && (
+                <span className="text-[10px] font-mono text-rose-300 block">
+                  Egresos: -${datosCiudad.egresos.toLocaleString('es-AR')}
+                </span>
+              )}
             </div>
 
             <div className="bg-[#284638] border border-[#385B49] rounded-2xl p-3">
-              <div className="flex items-center gap-2 mb-1">
-                <div className="w-5 h-5 rounded-lg bg-[#009EE3]/20 flex items-center justify-center text-[#55C5FF]">
-                  <Wallet className="w-3 h-3" />
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 rounded-lg bg-[#009EE3]/20 flex items-center justify-center text-[#55C5FF]">
+                    <Wallet className="w-3 h-3" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#E8F0EC]">Mercado Pago</span>
                 </div>
-                <span className="text-[11px] font-semibold text-[#E8F0EC]">Mercado Pago</span>
+                <span className="text-[10px] font-mono text-[#A0B5AA]">
+                  Ing: ${datosMercadoPago.ingresos.toLocaleString('es-AR')}
+                </span>
               </div>
               <span className="text-base sm:text-lg font-bold font-mono text-white block">
-                $ {totalMercadoPago.toLocaleString('es-AR')}
+                $ {datosMercadoPago.neto.toLocaleString('es-AR')}
               </span>
+              {datosMercadoPago.egresos > 0 && (
+                <span className="text-[10px] font-mono text-rose-300 block">
+                  Egresos: -${datosMercadoPago.egresos.toLocaleString('es-AR')}
+                </span>
+              )}
             </div>
 
             <div className="bg-[#284638] border border-[#385B49] rounded-2xl p-3">
-              <div className="flex items-center gap-2 mb-1">
-                <div className="w-5 h-5 rounded-lg bg-emerald-500/20 flex items-center justify-center text-emerald-300">
-                  <Banknote className="w-3 h-3" />
+              <div className="flex items-center justify-between mb-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-5 h-5 rounded-lg bg-emerald-500/20 flex items-center justify-center text-emerald-300">
+                    <Banknote className="w-3 h-3" />
+                  </div>
+                  <span className="text-[11px] font-semibold text-[#E8F0EC]">Efectivo (Caja)</span>
                 </div>
-                <span className="text-[11px] font-semibold text-[#E8F0EC]">Efectivo (Caja)</span>
+                <span className="text-[10px] font-mono text-[#A0B5AA]">
+                  Ing: ${datosEfectivo.ingresos.toLocaleString('es-AR')}
+                </span>
               </div>
               <span className="text-base sm:text-lg font-bold font-mono text-emerald-200 block">
-                $ {totalEfectivo.toLocaleString('es-AR')}
+                $ {datosEfectivo.neto.toLocaleString('es-AR')}
               </span>
+              {datosEfectivo.egresos > 0 && (
+                <span className="text-[10px] font-mono text-rose-300 block">
+                  Egresos: -${datosEfectivo.egresos.toLocaleString('es-AR')}
+                </span>
+              )}
             </div>
           </div>
         </div>
@@ -544,8 +658,14 @@ export default function CajaModulo() {
                 <CreditCard className="w-4 h-4" />
               </div>
               <div>
-                <h3 className="text-sm font-bold text-[#1E2923]">Asentar Sesión</h3>
-                <p className="text-[11px] text-[#6F7D74]">Conexión directa paciente-psicólogo</p>
+                <h3 className="text-sm font-bold text-[#1E2923]">
+                  {tipoRegistro === 'Sesion' ? 'Asentar Sesión' : 'Alquiler de Consultorio'}
+                </h3>
+                <p className="text-[11px] text-[#6F7D74]">
+                  {tipoRegistro === 'Sesion' 
+                    ? 'Conexión directa paciente-psicólogo' 
+                    : 'Ingreso directo a CIAP por uso de sala'}
+                </p>
               </div>
             </div>
 
@@ -555,7 +675,36 @@ export default function CajaModulo() {
               className="text-[11px] font-bold text-[#223D30] hover:text-[#A8532F] flex items-center gap-1 cursor-pointer bg-[#FAF8F5] px-2.5 py-1.5 rounded-xl border border-[#DDD6CC] transition-colors"
             >
               <Calendar className="w-3.5 h-3.5" />
-              <span>{mostrarAgendaRef ? 'Ocultar Disponibilidad' : 'Ver Disponibilidad'}</span>
+              <span>{mostrarAgendaRef ? 'Ocultar' : 'Disponibilidad'}</span>
+            </button>
+          </div>
+
+          {/* SELECTOR DE TIPO DE INGRESO: SESIÓN VS ALQUILER DE CONSULTORIO */}
+          <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-1 rounded-2xl border border-[#DDD6CC]">
+            <button
+              type="button"
+              onClick={() => setTipoRegistro('Sesion')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                tipoRegistro === 'Sesion'
+                  ? 'bg-[#223D30] text-white shadow-2xs'
+                  : 'text-[#6F7D74] hover:text-[#1E2923]'
+              }`}
+            >
+              <User className="w-3.5 h-3.5" />
+              <span>Sesión de Paciente</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTipoRegistro('AlquilerConsultorio')}
+              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                tipoRegistro === 'AlquilerConsultorio'
+                  ? 'bg-[#A8532F] text-white shadow-2xs'
+                  : 'text-[#6F7D74] hover:text-[#1E2923]'
+              }`}
+            >
+              <DoorOpen className="w-3.5 h-3.5" />
+              <span>Alquiler Consultorio</span>
             </button>
           </div>
 
@@ -587,100 +736,124 @@ export default function CajaModulo() {
           {guardadoExito && (
             <div className="p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-2xl text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
-              <span>¡Sesión registrada en el sistema!</span>
+              <span>
+                {tipoRegistro === 'Sesion' 
+                  ? '¡Sesión registrada en el sistema!' 
+                  : '¡Alquiler de consultorio registrado en caja!'}
+              </span>
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             
-            {/* BUSCADOR PREDICTIVO */}
-            <div className="relative" ref={dropdownRef}>
-              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                Paciente de Admisión
-              </label>
+            {tipoRegistro === 'Sesion' ? (
+              /* BUSCADOR PREDICTIVO DE PACIENTE */
+              <div className="relative" ref={dropdownRef}>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                  Paciente de Admisión
+                </label>
 
-              <div
-                onClick={() => setDropdownPacienteAbierto(!dropdownPacienteAbierto)}
-                className="w-full px-3 py-2 bg-[#FAF8F5] hover:bg-white border border-[#DDD6CC] rounded-xl text-xs cursor-pointer flex items-center justify-between transition-colors shadow-2xs"
-              >
-                {pacienteSeleccionadoObj ? (
-                  <div className="truncate">
-                    <span className="font-bold text-[#1E2923]">
-                      {pacienteSeleccionadoObj.nombre} {pacienteSeleccionadoObj.apellido}
-                    </span>
-                    <span className="text-[#6F7D74] ml-2 font-mono text-[11px]">
-                      (DNI: {pacienteSeleccionadoObj.dni})
-                    </span>
+                <div
+                  onClick={() => setDropdownPacienteAbierto(!dropdownPacienteAbierto)}
+                  className="w-full px-3 py-2 bg-[#FAF8F5] hover:bg-white border border-[#DDD6CC] rounded-xl text-xs cursor-pointer flex items-center justify-between transition-colors shadow-2xs"
+                >
+                  {pacienteSeleccionadoObj ? (
+                    <div className="truncate">
+                      <span className="font-bold text-[#1E2923]">
+                        {pacienteSeleccionadoObj.nombre} {pacienteSeleccionadoObj.apellido}
+                      </span>
+                      <span className="text-[#6F7D74] ml-2 font-mono text-[11px]">
+                        (DNI: {pacienteSeleccionadoObj.dni})
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-zinc-400">Seleccionar o buscar paciente...</span>
+                  )}
+                  <div className="flex items-center gap-1 shrink-0 ml-2 text-[#A8532F] font-bold text-[11px]">
+                    <span>Buscar</span>
+                    <ChevronDown className="w-3.5 h-3.5" />
                   </div>
-                ) : (
-                  <span className="text-zinc-400">Seleccionar o buscar paciente...</span>
-                )}
-                <div className="flex items-center gap-1 shrink-0 ml-2 text-[#A8532F] font-bold text-[11px]">
-                  <span>Buscar</span>
-                  <ChevronDown className="w-3.5 h-3.5" />
                 </div>
-              </div>
 
-              {dropdownPacienteAbierto && (
-                <div className="absolute top-full left-0 right-0 mt-1 z-40 bg-white border border-[#DDD6CC] rounded-2xl shadow-xl p-2 space-y-2 animate-in fade-in duration-100">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      autoFocus
-                      value={textoBusquedaPaciente}
-                      onChange={(e) => setTextoBusquedaPaciente(e.target.value)}
-                      placeholder="Escribí nombre, apellido o DNI..."
-                      className="w-full pl-8 pr-3 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white"
-                    />
-                  </div>
+                {dropdownPacienteAbierto && (
+                  <div className="absolute top-full left-0 right-0 mt-1 z-40 bg-white border border-[#DDD6CC] rounded-2xl shadow-xl p-2 space-y-2 animate-in fade-in duration-100">
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        autoFocus
+                        value={textoBusquedaPaciente}
+                        onChange={(e) => setTextoBusquedaPaciente(e.target.value)}
+                        placeholder="Escribí nombre, apellido o DNI..."
+                        className="w-full pl-8 pr-3 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white"
+                      />
+                    </div>
 
-                  <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
-                    {pacientesPrediccion.length === 0 ? (
-                      <div className="p-3 text-center text-xs text-zinc-400">
-                        No se encontraron pacientes con ese nombre o DNI.
-                      </div>
-                    ) : (
-                      pacientesPrediccion.map((p) => {
-                        const prof = profesionales.find(pr => pr.id === p.profesionalId);
-                        const seleccionado = p.id === pacienteSeleccionadoId;
+                    <div className="max-h-48 overflow-y-auto space-y-1 pr-1">
+                      {pacientesPrediccion.length === 0 ? (
+                        <div className="p-3 text-center text-xs text-zinc-400">
+                          No se encontraron pacientes con ese nombre o DNI.
+                        </div>
+                      ) : (
+                        pacientesPrediccion.map((p) => {
+                          const prof = profesionales.find(pr => pr.id === p.profesionalId);
+                          const seleccionado = p.id === pacienteSeleccionadoId;
 
-                        return (
-                          <div
-                            key={p.id}
-                            onClick={() => handleSeleccionarPaciente(p)}
-                            className={`p-2 rounded-xl text-xs cursor-pointer flex items-center justify-between transition-colors ${
-                              seleccionado 
-                                ? 'bg-[#223D30] text-white font-bold' 
-                                : 'hover:bg-[#F7F5F0] text-[#1E2923]'
-                            }`}
-                          >
-                            <div>
-                              <span className="block font-semibold">
-                                {p.nombre} {p.apellido}
-                              </span>
-                              <span className={`text-[10px] font-mono ${seleccionado ? 'text-emerald-200' : 'text-[#6F7D74]'}`}>
-                                DNI: {p.dni} · Psic: {prof ? prof.nombre : 'Sin asignar'}
+                          return (
+                            <div
+                              key={p.id}
+                              onClick={() => handleSeleccionarPaciente(p)}
+                              className={`p-2 rounded-xl text-xs cursor-pointer flex items-center justify-between transition-colors ${
+                                seleccionado 
+                                  ? 'bg-[#223D30] text-white font-bold' 
+                                  : 'hover:bg-[#F7F5F0] text-[#1E2923]'
+                              }`}
+                            >
+                              <div>
+                                <span className="block font-semibold">
+                                  {p.nombre} {p.apellido}
+                                </span>
+                                <span className={`text-[10px] font-mono ${seleccionado ? 'text-emerald-200' : 'text-[#6F7D74]'}`}>
+                                  DNI: {p.dni} · Psic: {prof ? prof.nombre : 'Sin asignar'}
+                                </span>
+                              </div>
+                              <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
+                                seleccionado ? 'bg-[#182C22] text-white' : 'bg-[#EFECE6] text-[#4A554E]'
+                              }`}>
+                                {p.modalidad}
                               </span>
                             </div>
-                            <span className={`text-[10px] px-1.5 py-0.5 rounded-md font-semibold ${
-                              seleccionado ? 'bg-[#182C22] text-white' : 'bg-[#EFECE6] text-[#4A554E]'
-                            }`}>
-                              {p.modalidad}
-                            </span>
-                          </div>
-                        );
-                      })
-                    )}
+                          );
+                        })
+                      )}
+                    </div>
                   </div>
-                </div>
-              )}
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                )}
+              </div>
+            ) : (
+              /* CONCEPTO DE ALQUILER DE CONSULTORIO */
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                  Profesional
+                  Concepto / Franja de Alquiler
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={detalleAlquiler}
+                  onChange={(e) => setDetalleAlquiler(e.target.value)}
+                  placeholder="Ej: Alquiler Consultorio 2 (3 horas)"
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white"
+                />
+                <span className="text-[10px] text-[#A8532F] font-semibold block mt-1">
+                  El 100% queda registrado como ingreso directo de CIAP (no suma honorarios a liquidar).
+                </span>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className={tipoRegistro === 'AlquilerConsultorio' ? 'sm:col-span-2' : ''}>
+                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                  {tipoRegistro === 'Sesion' ? 'Profesional' : 'Profesional que Alquila'}
                 </label>
                 <select
                   value={profesionalId}
@@ -695,19 +868,21 @@ export default function CajaModulo() {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                  Modalidad de la Sesión
-                </label>
-                <select
-                  value={modalidad}
-                  onChange={(e) => setModalidad(e.target.value as Modalidad)}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
-                >
-                  <option value="Presencial">Presencial (Sede CIAP)</option>
-                  <option value="Virtual">Virtual (Online)</option>
-                </select>
-              </div>
+              {tipoRegistro === 'Sesion' && (
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                    Modalidad de la Sesión
+                  </label>
+                  <select
+                    value={modalidad}
+                    onChange={(e) => setModalidad(e.target.value as Modalidad)}
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
+                  >
+                    <option value="Presencial">Presencial (Sede CIAP)</option>
+                    <option value="Virtual">Virtual (Online)</option>
+                  </select>
+                </div>
+              )}
             </div>
 
             <div className="grid grid-cols-3 gap-2">
@@ -739,7 +914,7 @@ export default function CajaModulo() {
 
               <div>
                 <label className="block text-[10px] font-bold uppercase text-[#3C4A42] mb-1">
-                  Arancel ($)
+                  {tipoRegistro === 'Sesion' ? 'Arancel ($)' : 'Monto ($)'}
                 </label>
                 <input
                   type="number"
@@ -752,11 +927,11 @@ export default function CajaModulo() {
               </div>
             </div>
 
-            {/* ATENDIDO POR: LÍNEA SUTIL DEBAJO DE LOS HORARIOS */}
+            {/* ATENDIDO POR */}
             <div className="flex items-center justify-between text-[11px] text-[#6F7D74] pt-1 px-1">
               <span className="flex items-center gap-1 font-medium">
                 <UserCheck className="w-3.5 h-3.5 text-[#223D30]" />
-                <span>Atendido por:</span>
+                <span>Registrado por:</span>
               </span>
               <strong className="text-[#1E2923] font-semibold">{operadorActual}</strong>
             </div>
@@ -769,7 +944,11 @@ export default function CajaModulo() {
                   onChange={(e) => setCobrarInmediato(e.target.checked)}
                   className="w-4 h-4 rounded text-[#223D30] focus:ring-0 cursor-pointer"
                 />
-                <span>¿Ya se encuentra cobrada esta sesión?</span>
+                <span>
+                  {tipoRegistro === 'Sesion' 
+                    ? '¿Ya se encuentra cobrada esta sesión?' 
+                    : '¿Ya abonó el alquiler del consultorio?'}
+                </span>
               </label>
 
               {cobrarInmediato && (
@@ -811,7 +990,9 @@ export default function CajaModulo() {
               disabled={cargando}
               className="w-full mt-2 py-3 bg-[#A8532F] hover:bg-[#914524] text-white rounded-xl text-xs font-bold tracking-wide transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer"
             >
-              {cargando ? 'Guardando en la nube...' : 'Registrar Sesión'}
+              {cargando 
+                ? 'Guardando en la nube...' 
+                : (tipoRegistro === 'Sesion' ? 'Registrar Sesión' : 'Registrar Alquiler de Consultorio')}
             </button>
           </form>
         </div>
@@ -822,9 +1003,9 @@ export default function CajaModulo() {
           <div className="space-y-4 mb-5 pb-4 border-b border-[#F0EBE3]">
             <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
-                <h3 className="text-sm font-bold text-[#1E2923]">Registro de Sesiones</h3>
+                <h3 className="text-sm font-bold text-[#1E2923]">Registro de Ingresos y Sesiones</h3>
                 <p className="text-[11px] text-[#6F7D74]">
-                  Total del período: <strong className="text-[#1E2923]">{sesionesFiltradas.length}</strong> sesiones
+                  Total del período: <strong className="text-[#1E2923]">{sesionesFiltradas.length}</strong> movimientos
                 </p>
               </div>
 
@@ -922,13 +1103,14 @@ export default function CajaModulo() {
           <div className="overflow-y-auto max-h-[calc(100vh-320px)] pr-1 space-y-2.5">
             {sesionesFiltradas.length === 0 ? (
               <div className="py-16 text-center text-[#8C9B91] text-xs">
-                No hay sesiones registradas en el período seleccionado.
+                No hay movimientos registrados en el período seleccionado.
               </div>
             ) : (
               sesionesFiltradas.map((sesion) => {
                 const estaColapsada = tarjetasColapsadas[sesion.id] ?? false;
                 const estaCobrando = cobrandoSesionId === sesion.id;
                 const esCobrado = sesion.estadoPago === 'Cobrado';
+                const esAlquiler = (sesion as any).tipoServicio === 'AlquilerConsultorio';
                 const yaLiquidada = sesion.liquidada ?? false;
                 const operadorSesion = (sesion as any).operador || 'Recepción Central';
                 const fechaToma = sesion.fechaRegistro || '';
@@ -944,15 +1126,22 @@ export default function CajaModulo() {
                           <h4 className="text-sm font-bold text-[#1E2923]">
                             {sesion.pacienteNombre}
                           </h4>
-                          <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
-                            sesion.modalidad === 'Presencial' 
-                              ? 'bg-[#EBF2EE] text-[#223D30] border border-[#C5D9CD]'
-                              : 'bg-[#F5EFEA] text-[#A8532F] border border-[#E9D7C9]'
-                          }`}>
-                            {sesion.modalidad}
-                          </span>
 
-                          {esCobrado && (
+                          {esAlquiler ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FAF0E6] text-[#A8532F] border border-[#F0D5C3]">
+                              Alquiler Consultorio (100% CIAP)
+                            </span>
+                          ) : (
+                            <span className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                              sesion.modalidad === 'Presencial' 
+                                ? 'bg-[#EBF2EE] text-[#223D30] border border-[#C5D9CD]'
+                                : 'bg-[#F5EFEA] text-[#A8532F] border border-[#E9D7C9]'
+                            }`}>
+                              {sesion.modalidad}
+                            </span>
+                          )}
+
+                          {esCobrado && !esAlquiler && (
                             yaLiquidada ? (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EAF5EF] text-[#1E5C38] border border-[#BCE1CC] flex items-center gap-1">
                                 <BadgeCheck className="w-3 h-3 text-[#2E8B57]" />
@@ -966,7 +1155,7 @@ export default function CajaModulo() {
                           )}
                         </div>
 
-                        {/* LÍNEA DE DETALLE CON PROFESIONAL, FECHA/HORA DEL TURNO, FECHA DE TOMA Y ATENDIDO POR */}
+                        {/* LÍNEA DE DETALLE */}
                         <div className="flex items-center gap-2 mt-1 text-[11px] text-[#6F7D74] font-mono flex-wrap">
                           <span>Psic: <strong className="text-[#1E2923] font-sans">{sesion.profesionalNombre}</strong></span>
                           <span>•</span>
@@ -977,20 +1166,20 @@ export default function CajaModulo() {
                           <span>•</span>
                           <span className="font-sans text-[#4A554E] flex items-center gap-1">
                             <UserCheck className="w-3 h-3 text-[#223D30]" />
-                            <span>Atendido por: <strong className="text-[#1E2923]">{operadorSesion}</strong></span>
+                            <span>Reg: <strong className="text-[#1E2923]">{operadorSesion}</strong></span>
                           </span>
                           {fechaToma && (
                             <>
                               <span>•</span>
                               <span className="text-[10px] text-zinc-400">
-                                (Tomado: {fechaToma})
+                                ({fechaToma})
                               </span>
                             </>
                           )}
                         </div>
                       </div>
 
-                      <div className="flex items-center gap-2.5 shrink-0">
+                      <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                         <div className="text-right">
                           <span className={`inline-block px-2.5 py-0.5 rounded-md text-[10px] font-bold ${
                             esCobrado 
@@ -1003,6 +1192,15 @@ export default function CajaModulo() {
                             $ {(sesion.importe || 0).toLocaleString('es-AR')}
                           </span>
                         </div>
+
+                        <button
+                          type="button"
+                          onClick={() => handleEliminarSesion(sesion)}
+                          title="Eliminar movimiento de caja"
+                          className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
 
                         <button
                           type="button"
@@ -1053,7 +1251,7 @@ export default function CajaModulo() {
                             ) : (
                               <div className="bg-[#FAF8F5] border border-[#DDD6CC] p-3 rounded-xl space-y-2.5">
                                 <span className="text-xs font-bold text-[#1E2923] block">
-                                  Asentar Pago de la Sesión
+                                  Asentar Pago
                                 </span>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
@@ -1121,10 +1319,10 @@ export default function CajaModulo() {
 
       </div>
 
-      {/* MODAL DE LIQUIDACIÓN DE LOS VIERNES */}
+      {/* MODAL DE LIQUIDACIÓN DE LOS VIERNES CON DESGLOSE SESIÓN POR SESIÓN */}
       {modalLiquidacionAbierto && profesionalFiltroObj && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150">
-          <div className="bg-white border border-[#E8E3DA] rounded-3xl p-6 sm:p-7 max-w-lg w-full shadow-xl space-y-4">
+          <div className="bg-white border border-[#E8E3DA] rounded-3xl p-6 sm:p-7 max-w-xl w-full shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
             
             <div className="flex items-center justify-between pb-3 border-b border-[#F0EBE3]">
               <div className="flex items-center gap-2.5">
@@ -1153,31 +1351,64 @@ export default function CajaModulo() {
                 <CheckCircle2 className="w-10 h-10 text-[#1E5C38] mx-auto" />
                 <h4 className="text-sm font-bold text-[#1E5C38]">¡Liquidación asentada con éxito!</h4>
                 <p className="text-xs text-[#2E8B57]">
-                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado automáticamente en Gastos Operativos.
+                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado automáticamente en Gastos Operativos y descontado del saldo de {cuentaLiquidacionSalida}.
                 </p>
               </div>
             ) : (
               <div className="space-y-4 text-xs">
                 
-                {/* Desglose de Cálculo */}
-                <div className="bg-[#FAF8F5] border border-[#DDD6CC] rounded-2xl p-4 space-y-2.5">
+                {/* LISTA DESGLOSADA DE SESIONES INCLUIDAS EN LA LIQUIDACIÓN */}
+                <div className="space-y-1.5">
                   <div className="flex items-center justify-between">
-                    <span className="text-[#6F7D74]">Sesiones Cobradas a Liquidar:</span>
-                    <span className="font-bold text-[#1E2923]">{sesionesPendientesLiquidacion.length} sesiones</span>
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-[#3C4A42]">
+                      Detalle de sesiones a liquidar ({sesionesPendientesLiquidacion.length})
+                    </span>
+                    <span className="text-[10px] text-[#6F7D74]">
+                      60% Prof. / 40% CIAP
+                    </span>
                   </div>
 
+                  <div className="max-h-44 overflow-y-auto border border-[#DDD6CC] rounded-2xl divide-y divide-[#EFECE6] bg-[#FCFBF9]">
+                    {sesionesPendientesLiquidacion.map((s) => {
+                      const parteProf = Math.round((s.importe || 0) * 0.6);
+                      return (
+                        <div key={s.id} className="p-2.5 flex items-center justify-between gap-2 text-[11px]">
+                          <div className="min-w-0">
+                            <span className="font-bold text-[#1E2923] block truncate">
+                              {s.pacienteNombre}
+                            </span>
+                            <span className="text-[10px] text-[#6F7D74] font-mono">
+                              {s.fecha} · Ingresó en <strong className="text-[#1E2923] font-sans">{s.cuentaDestino || 'Caja'}</strong>
+                            </span>
+                          </div>
+                          <div className="text-right shrink-0 font-mono">
+                            <span className="text-[#6F7D74] block text-[10px]">
+                              Cobrado: ${(s.importe || 0).toLocaleString('es-AR')}
+                            </span>
+                            <span className="font-bold text-[#223D30]">
+                              Prof (60%): ${parteProf.toLocaleString('es-AR')}
+                            </span>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Desglose de Cálculo Total */}
+                <div className="bg-[#FAF8F5] border border-[#DDD6CC] rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[#6F7D74]">Total Recaudado en Cuentas:</span>
                     <span className="font-mono font-bold text-[#1E2923]">$ {totalRecaudadoParaLiquidar.toLocaleString('es-AR')}</span>
                   </div>
 
                   <div className="flex items-center justify-between text-amber-800">
-                    <span>Retención Centro CIAP:</span>
+                    <span>Retención Centro CIAP (40%):</span>
                     <span className="font-mono font-bold">$ {retencionCiap.toLocaleString('es-AR')}</span>
                   </div>
 
                   <div className="pt-2 border-t border-[#DDD6CC] flex items-center justify-between text-sm">
-                    <span className="font-bold text-[#1E2923]">Neto a Transferir:</span>
+                    <span className="font-bold text-[#1E2923]">Neto a Transferir (60%):</span>
                     <span className="font-mono font-bold text-[#223D30] text-base">
                       $ {netoTransferir.toLocaleString('es-AR')}
                     </span>
@@ -1195,8 +1426,8 @@ export default function CajaModulo() {
                       onChange={(e) => setCuentaLiquidacionSalida(e.target.value as CuentaDestino)}
                       className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold cursor-pointer"
                     >
-                      <option value="Banco Ciudad">Banco Ciudad</option>
                       <option value="Santander">Banco Santander</option>
+                      <option value="Banco Ciudad">Banco Ciudad</option>
                       <option value="Mercado Pago">Mercado Pago</option>
                       <option value="Efectivo">Efectivo (Caja Física)</option>
                     </select>
