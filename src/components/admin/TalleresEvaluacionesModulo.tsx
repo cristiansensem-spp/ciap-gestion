@@ -37,7 +37,8 @@ import {
   Phone,
   Hourglass,
   Layers,
-  UserCheck
+  UserCheck,
+  Trash2
 } from 'lucide-react';
 
 // Estructura para seguimiento de Evaluaciones y Psicodiagnósticos (1 mes / 50% y 50%)
@@ -50,7 +51,7 @@ interface EvaluacionClinica {
   profesionalId: string;
   profesionalNombre: string;
   fechaInicio: string;
-  horaInicio: string; // <-- NUEVO CAMPO: Hora de la Cita
+  horaInicio: string;
   fechaEntregaEstimada: string;
   importeTotal: number;
   cuota1: {
@@ -108,36 +109,15 @@ export default function TalleresEvaluacionesModulo() {
     if (typeof window !== 'undefined') {
       const guardado = localStorage.getItem('ciap_evaluaciones_cache');
       if (guardado) {
-        try { return JSON.parse(guardado); } catch (e) { }
+        try {
+          const parsed = JSON.parse(guardado);
+          if (Array.isArray(parsed)) {
+            return parsed.filter((item: EvaluacionClinica) => item.id !== 'eval-1');
+          }
+        } catch (e) { }
       }
     }
-    return [
-      {
-        id: 'eval-1',
-        pacienteNombre: 'Lucas Benítez',
-        dni: '38450123',
-        telefono: '1163375870',
-        tipoEvaluacion: 'Evaluación Neurocognitiva',
-        profesionalId: 'prof-castro',
-        profesionalNombre: 'Lic. Nicolás Castro',
-        fechaInicio: '2026-10-15',
-        horaInicio: '15:00', // <-- Valor por defecto para la evaluación de prueba
-        fechaEntregaEstimada: '2026-11-15',
-        importeTotal: 80000,
-        cuota1: {
-          monto: 40000,
-          estado: 'Cobrado',
-          cuenta: 'Santander',
-          comprobante: 'Transf. 883921',
-          fechaCobro: '15/10/2026'
-        },
-        cuota2: {
-          monto: 40000,
-          estado: 'Pendiente'
-        },
-        estadoInforme: 'En Proceso'
-      }
-    ];
+    return [];
   });
 
   const [nombreEval, setNombreEval] = useState('');
@@ -146,7 +126,7 @@ export default function TalleresEvaluacionesModulo() {
   const [tipoEval, setTipoEval] = useState<'Psicodiagnóstico Clínico' | 'Evaluación Neurocognitiva' | 'Evaluación Coeficiente Intelectual (CI)'>('Evaluación Neurocognitiva');
   const [profesionalEvalId, setProfesionalEvalId] = useState('');
   const [fechaInicioEval, setFechaInicioEval] = useState(() => new Date().toISOString().slice(0, 10));
-  const [horaInicioEval, setHoraInicioEval] = useState('09:00'); // <-- ESTADO: Hora de Inicio
+  const [horaInicioEval, setHoraInicioEval] = useState('09:00');
   const [importeTotalEval, setImporteTotalEval] = useState('70000');
   const [cuota1Cobrada, setCuota1Cobrada] = useState(true);
   const [cuentaCuota1, setCuentaCuota1] = useState<CuentaDestino>('Santander');
@@ -218,7 +198,6 @@ export default function TalleresEvaluacionesModulo() {
         profesionalNombre: profNombreFinal
       } as any);
 
-      // Si se cobró, impacta directamente en Caja bajo el nombre del profesional para liquidar el 60%
       if (abonaEnElDia) {
         await guardarSesion({
           pacienteId: 'taller-memoria',
@@ -260,7 +239,6 @@ export default function TalleresEvaluacionesModulo() {
     try {
       await cobrarTallerMemoria(id, cuentaCobroTaller, 'Efectivo', comprobanteCobroTaller);
       
-      // Impactar en Caja si se cobra diferido
       if (t) {
         await guardarSesion({
           pacienteId: 'taller-memoria',
@@ -314,7 +292,7 @@ export default function TalleresEvaluacionesModulo() {
         profesionalId: profesionalEvalId,
         profesionalNombre: prof ? prof.nombre : 'Lic. Evaluador',
         fechaInicio: fechaInicioEval,
-        horaInicio: horaInicioEval, // <-- Agregar la hora seleccionada
+        horaInicio: horaInicioEval,
         fechaEntregaEstimada: fechaFinIso,
         importeTotal: montoTotal,
         cuota1: {
@@ -335,12 +313,12 @@ export default function TalleresEvaluacionesModulo() {
 
       if (cuota1Cobrada) {
         await guardarSesion({
-          pacienteId: `eval-${Date.now()}`,
+          pacienteId: nuevaEvaluacion.id,
           pacienteNombre: `${nombreEval.trim()} (${tipoEval} 50% Inicial)`,
           profesionalId: profesionalEvalId,
           profesionalNombre: prof ? prof.nombre : 'Lic. Evaluador',
           fecha: fechaInicioEval,
-          hora: horaInicioEval, // <-- Usar la hora seleccionada en lugar del valor fijo '10:00'
+          hora: horaInicioEval,
           modalidad: 'Presencial',
           importe: mitad,
           estadoPago: 'Cobrado',
@@ -355,7 +333,7 @@ export default function TalleresEvaluacionesModulo() {
       setNombreEval('');
       setDniEval('');
       setTelefonoEval('');
-      setHoraInicioEval('09:00'); // <-- Resetear la hora
+      setHoraInicioEval('09:00');
       setComprobanteCuota1('');
       setExitoEval(true);
       setTimeout(() => setExitoEval(false), 3000);
@@ -412,6 +390,20 @@ export default function TalleresEvaluacionesModulo() {
       console.error('Error cobrando Cuota 2:', e);
       alert('No se pudo registrar el cobro de la Cuota 2.');
     }
+  };
+
+  const handleEliminarEvaluacion = (ev: EvaluacionClinica) => {
+    const tieneCobros = ev.cuota1.estado === 'Cobrado' || ev.cuota2.estado === 'Cobrado';
+    const avisoCobros = tieneCobros
+      ? '\n\n⚠️ Nota: Esta evaluación tiene al menos una cuota marcada como cobrada. Si corresponde, recordá revisar también el registro en Caja y Cobranzas.'
+      : '';
+
+    const confirmado = window.confirm(
+      `¿Estás seguro/a de eliminar la evaluación de "${ev.pacienteNombre}" (${ev.tipoEvaluacion})?${avisoCobros}`
+    );
+    if (!confirmado) return;
+
+    setEvaluaciones(prev => prev.filter(item => item.id !== ev.id));
   };
 
   const talleresFiltrados = talleres.filter(t =>
@@ -554,7 +546,6 @@ export default function TalleresEvaluacionesModulo() {
                 </div>
               </div>
 
-              {/* PROFESIONAL COORDINADOR QUE COBRA EL 60% */}
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
                   Profesional Coordinador / Dicta el Taller
@@ -890,7 +881,6 @@ export default function TalleresEvaluacionesModulo() {
                 </select>
               </div>
 
-              {/* SECCIÓN FECHA Y HORA */}
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase text-[#3C4A42] mb-1">Fecha de Inicio</label>
@@ -926,7 +916,6 @@ export default function TalleresEvaluacionesModulo() {
                 />
               </div>
 
-              {/* Esquema 50% y 50% */}
               <div className="p-3 bg-[#FAF8F5] border border-[#DDD6CC] rounded-2xl space-y-2 text-xs">
                 <div className="flex items-center justify-between font-bold text-[#1E2923]">
                   <span>Cuota 1 (50% al Iniciar):</span>
@@ -1048,11 +1037,22 @@ export default function TalleresEvaluacionesModulo() {
                           </div>
                         </div>
 
-                        <div className="text-right">
-                          <span className="text-[10px] uppercase font-bold text-[#6F7D74] block">Total Proceso</span>
-                          <span className="text-base font-bold font-mono text-[#1E2923]">
-                            $ {ev.importeTotal.toLocaleString('es-AR')}
-                          </span>
+                        <div className="flex items-start gap-2 shrink-0">
+                          <div className="text-right">
+                            <span className="text-[10px] uppercase font-bold text-[#6F7D74] block">Total Proceso</span>
+                            <span className="text-base font-bold font-mono text-[#1E2923]">
+                              $ {ev.importeTotal.toLocaleString('es-AR')}
+                            </span>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => handleEliminarEvaluacion(ev)}
+                            title="Eliminar evaluación"
+                            className="p-1.5 rounded-lg hover:bg-rose-50 text-zinc-400 hover:text-rose-600 transition-colors cursor-pointer"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
                         </div>
                       </div>
 
