@@ -6,7 +6,9 @@ import {
   obtenerPacientes, 
   agregarNotaAlHilo, 
   obtenerProfesionales, 
-  actualizarPaciente
+  actualizarPaciente,
+  guardarSesion,
+  obtenerSesiones
 } from '../../lib/servicios';
 import { Paciente, Modalidad, Profesional } from '../../types';
 import { 
@@ -28,8 +30,47 @@ import {
   UserMinus,
   Pencil, 
   X,
-  Copy // NUEVO: Ícono para duplicar / derivar a otra especialidad
+  Copy
 } from 'lucide-react';
+
+type FrecuenciaTurno = 'Única vez' | 'Semanal' | 'Quincenal' | 'Mensual';
+
+const extraerHoraDeTexto = (texto?: string): string => {
+  if (!texto) return '';
+  const match = texto.match(/(\d{1,2}:\d{2})/);
+  return match ? match[1].padStart(5, '0') : '';
+};
+
+const generarFechasRecurrentes = (fechaInicio: string, frecuencia: FrecuenciaTurno): string[] => {
+  if (!fechaInicio) return [];
+  const fechas: string[] = [];
+  const base = new Date(`${fechaInicio}T12:00:00`);
+  if (isNaN(base.getTime())) return [];
+
+  if (frecuencia === 'Única vez') {
+    fechas.push(fechaInicio);
+  } else if (frecuencia === 'Semanal') {
+    for (let i = 0; i < 4; i++) {
+      const d = new Date(base);
+      d.setDate(base.getDate() + i * 7);
+      fechas.push(d.toISOString().slice(0, 10));
+    }
+  } else if (frecuencia === 'Quincenal') {
+    for (let i = 0; i < 4; i++) {
+      const d = new Date(base);
+      d.setDate(base.getDate() + i * 14);
+      fechas.push(d.toISOString().slice(0, 10));
+    }
+  } else if (frecuencia === 'Mensual') {
+    for (let i = 0; i < 3; i++) {
+      const d = new Date(base);
+      d.setMonth(base.getMonth() + i);
+      fechas.push(d.toISOString().slice(0, 10));
+    }
+  }
+
+  return fechas;
+};
 
 export default function AdmisionModulo() {
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
@@ -50,9 +91,10 @@ export default function AdmisionModulo() {
   const [telefono, setTelefono] = useState('');
   const [modalidad, setModalidad] = useState<Modalidad | 'Presencial y Virtual'>('Presencial');
   
-  // Estados de Fecha y Hora
+  // Estados de Fecha, Hora y Frecuencia
   const [fechaAtencion, setFechaAtencion] = useState('');
   const [horaAtencion, setHoraAtencion] = useState('');
+  const [frecuencia, setFrecuencia] = useState<FrecuenciaTurno>('Semanal');
   const [diasAtencionActual, setDiasAtencionActual] = useState(''); 
 
   const [especialidad, setEspecialidad] = useState('Terapia para adultos'); 
@@ -76,7 +118,8 @@ export default function AdmisionModulo() {
   const [reasignandoPacienteId, setReasignandoPacienteId] = useState<string | null>(null);
   const [nuevoProfIdSeleccionado, setNuevoProfIdSeleccionado] = useState('');
   const [nuevaFechaReasignacion, setNuevaFechaReasignacion] = useState(() => new Date().toISOString().slice(0, 10));
-  const [nuevaHoraReasignacion, setNuevaHoraReasignacion] = useState('16:00');
+  const [nuevaHoraReasignacion, setNuevaHoraReasignacion] = useState('');
+  const [nuevaFrecuenciaReasignacion, setNuevaFrecuenciaReasignacion] = useState<FrecuenciaTurno>('Semanal');
   const [procesandoReasignacion, setProcesandoReasignacion] = useState(false);
 
   const cargarDatos = async () => {
@@ -96,13 +139,54 @@ export default function AdmisionModulo() {
     cargarDatos();
   }, []);
 
-  const formatearFechaYHora = (fechaStr: string, horaStr: string) => {
+  const formatearFechaYHora = (fechaStr: string, horaStr: string, freq?: FrecuenciaTurno) => {
     if (!fechaStr || !horaStr) return 'A coordinar';
     const dias = ['Domingo', 'Lunes', 'Martes', 'Miércoles', 'Jueves', 'Viernes', 'Sábado'];
-    const d = new Date(fechaStr + 'T00:00:00'); 
+    const d = new Date(`${fechaStr}T12:00:00`); 
     const nombreDia = dias[d.getDay()];
-    const [yyyy, mm, dd] = fechaStr.split('-');
-    return `${nombreDia} ${dd}/${mm} a las ${horaStr} hs`;
+    const [, mm, dd] = fechaStr.split('-');
+    const sufijoFreq = freq && freq !== 'Única vez' ? ` (${freq})` : '';
+    return `${nombreDia} ${dd}/${mm} a las ${horaStr} hs${sufijoFreq}`;
+  };
+
+  // Crea las sesiones futuras en Firebase evitando duplicar (paciente + fecha + hora)
+  const crearSesionesFuturas = async (params: {
+    pacienteId: string;
+    pacienteNombre: string;
+    profesionalId: string;
+    profesionalNombre: string;
+    fechaInicio: string;
+    hora: string;
+    frecuencia: FrecuenciaTurno;
+    modalidad: Modalidad | 'Presencial y Virtual';
+  }) => {
+    const fechas = generarFechasRecurrentes(params.fechaInicio, params.frecuencia);
+    if (fechas.length === 0 || !params.hora || !params.profesionalId) return;
+
+    const sesionesExistentes = await obtenerSesiones();
+
+    for (const fecha of fechas) {
+      const yaExiste = sesionesExistentes.some(
+        s =>
+          s.pacienteId === params.pacienteId &&
+          s.fecha === fecha &&
+          s.hora === params.hora
+      );
+      if (yaExiste) continue;
+
+      await guardarSesion({
+        pacienteId: params.pacienteId,
+        pacienteNombre: params.pacienteNombre,
+        profesionalId: params.profesionalId,
+        profesionalNombre: params.profesionalNombre,
+        fecha,
+        hora: params.hora,
+        modalidad: params.modalidad,
+        importe: 0,
+        estadoPago: 'Pendiente',
+        estadoAsistencia: 'Pendiente'
+      });
+    }
   };
 
   // 1. INICIAR EDICIÓN (Sobreescribe el paciente actual)
@@ -119,10 +203,10 @@ export default function AdmisionModulo() {
     setProfesionalId(paciente.profesionalId || '');
     setMotivoConsulta(paciente.motivoConsulta || '');
     setDiasAtencionActual(paciente.diasAtencion || 'A coordinar');
+    setFrecuencia(pData.frecuencia || 'Semanal');
     
-    // Limpiamos campos de nueva fecha/hora y pareja para no ensuciar
-    setFechaAtencion('');
-    setHoraAtencion('');
+    setFechaAtencion(pData.fechaAtencion || '');
+    setHoraAtencion(pData.horaAtencion || extraerHoraDeTexto(paciente.diasAtencion) || '');
     setNombrePareja('');
     setApellidoPareja('');
     setDniPareja('');
@@ -134,26 +218,24 @@ export default function AdmisionModulo() {
   // 2. DUPLICAR PACIENTE PARA NUEVA ESPECIALIDAD
   const handleDuplicarPaciente = (paciente: Paciente) => {
     const pData = paciente as any;
-    setEditandoId(null); // Asegura que al guardar se cree una NUEVA ficha
+    setEditandoId(null);
     
-    // Precarga datos personales del paciente existente
     setNombre(paciente.nombre);
     setApellido(paciente.apellido);
     setDni(paciente.dni || '');
     setEdad(pData.edad || '');
     setTelefono(paciente.telefono || '');
     
-    // Reinicia los campos clínicos para la nueva derivación
     setModalidad('Presencial');
-    setEspecialidad('Psiquiatría'); // Ponemos un default diferente para sugerir el cambio
+    setEspecialidad('Psiquiatría');
     setProfesionalId('');
     setFechaAtencion('');
     setHoraAtencion('');
+    setFrecuencia('Semanal');
     setDiasAtencionActual('');
     setMotivoConsulta('');
     setNotaInicial('Derivación interna simultánea.');
     
-    // Limpia campos de pareja
     setNombrePareja('');
     setApellidoPareja('');
     setDniPareja('');
@@ -172,6 +254,7 @@ export default function AdmisionModulo() {
     setModalidad('Presencial');
     setFechaAtencion('');
     setHoraAtencion('');
+    setFrecuencia('Semanal');
     setDiasAtencionActual('');
     setEspecialidad('Terapia para adultos');
     setProfesionalId('');
@@ -193,7 +276,7 @@ export default function AdmisionModulo() {
       
       let diasFinales = diasAtencionActual || 'A coordinar';
       if (fechaAtencion && horaAtencion) {
-        diasFinales = formatearFechaYHora(fechaAtencion, horaAtencion);
+        diasFinales = formatearFechaYHora(fechaAtencion, horaAtencion, frecuencia);
       } else if (!editandoId) {
         diasFinales = 'A coordinar';
       }
@@ -211,7 +294,7 @@ export default function AdmisionModulo() {
         if (edadPareja.trim()) edadFinal += ` / ${edadPareja.trim()}`;
       }
       
-      const payloadPaciente = {
+      const payloadPaciente: any = {
         nombre: nombreFinal,
         apellido: apellidoFinal,
         dni: dniFinal,
@@ -219,6 +302,9 @@ export default function AdmisionModulo() {
         telefono: telefono.trim(),
         modalidad: modalidad as any,
         diasAtencion: diasFinales,
+        fechaAtencion: fechaAtencion || '',
+        horaAtencion: horaAtencion || '',
+        frecuencia,
         especialidad: especialidad,
         profesionalId: profesionalId || '',
         profesionalNombre: profElegido ? profElegido.nombre : 'Sin asignar',
@@ -236,7 +322,22 @@ export default function AdmisionModulo() {
           ...payloadPaciente,
           estado: 'En Admisión',
         };
-        await guardarPaciente(nuevoPaciente, notaInicial.trim() ? notaInicial.trim() : undefined);
+        const nuevoPacienteId = await guardarPaciente(nuevoPaciente, notaInicial.trim() ? notaInicial.trim() : undefined);
+
+        // Si ya tiene profesional, fecha y hora al dar de alta, generamos los turnos en su agenda
+        if (profElegido && fechaAtencion && horaAtencion) {
+          await crearSesionesFuturas({
+            pacienteId: nuevoPacienteId,
+            pacienteNombre: `${nombreFinal} ${apellidoFinal}`,
+            profesionalId: profElegido.id,
+            profesionalNombre: profElegido.nombre,
+            fechaInicio: fechaAtencion,
+            hora: horaAtencion,
+            frecuencia,
+            modalidad
+          });
+        }
+
         handleCancelarEdicion(); 
       }
 
@@ -267,25 +368,47 @@ export default function AdmisionModulo() {
   };
 
   const iniciarReasignacion = (paciente: Paciente) => {
+    const pData = paciente as any;
     setReasignandoPacienteId(paciente.id);
     setNuevoProfIdSeleccionado(paciente.profesionalId || (profesionales.length > 0 ? profesionales[0].id : ''));
-    setNuevaFechaReasignacion(new Date().toISOString().slice(0, 10));
-    setNuevaHoraReasignacion('16:00');
+    setNuevaFechaReasignacion(pData.fechaAtencion || new Date().toISOString().slice(0, 10));
+    setNuevaHoraReasignacion(pData.horaAtencion || extraerHoraDeTexto(paciente.diasAtencion) || '');
+    setNuevaFrecuenciaReasignacion(pData.frecuencia || 'Semanal');
   };
 
   const handleConfirmarReasignacion = async (pacienteId: string) => {
     if (!nuevoProfIdSeleccionado) return;
     const nuevoProf = profesionales.find(p => p.id === nuevoProfIdSeleccionado);
-    if (!nuevoProf) return;
+    const pacienteObj = pacientes.find(p => p.id === pacienteId);
+    if (!nuevoProf || !pacienteObj) return;
+
+    if (!nuevaFechaReasignacion || !nuevaHoraReasignacion) {
+      alert('Indicá la fecha de inicio y el horario del turno.');
+      return;
+    }
 
     setProcesandoReasignacion(true);
     try {
-      const diasFinales = formatearFechaYHora(nuevaFechaReasignacion, nuevaHoraReasignacion);
+      const diasFinales = formatearFechaYHora(nuevaFechaReasignacion, nuevaHoraReasignacion, nuevaFrecuenciaReasignacion);
       
       await actualizarPaciente(pacienteId, {
         profesionalId: nuevoProf.id,
         profesionalNombre: nuevoProf.nombre,
-        diasAtencion: diasFinales
+        diasAtencion: diasFinales,
+        fechaAtencion: nuevaFechaReasignacion,
+        horaAtencion: nuevaHoraReasignacion,
+        frecuencia: nuevaFrecuenciaReasignacion
+      });
+
+      await crearSesionesFuturas({
+        pacienteId,
+        pacienteNombre: `${pacienteObj.nombre} ${pacienteObj.apellido}`,
+        profesionalId: nuevoProf.id,
+        profesionalNombre: nuevoProf.nombre,
+        fechaInicio: nuevaFechaReasignacion,
+        hora: nuevaHoraReasignacion,
+        frecuencia: nuevaFrecuenciaReasignacion,
+        modalidad: pacienteObj.modalidad || 'Presencial'
       });
 
       await agregarNotaAlHilo(
@@ -353,7 +476,7 @@ export default function AdmisionModulo() {
 
       if (busqueda.trim() !== '') {
         const termino = busqueda.toLowerCase();
-        const coincideBuscador = `${p.nombre} ${p.apellido} ${p.dni} ${p.telefono} ${edadStr} ${p.profesionalNombre || ''} ${p.diasAtencion || ''} ${p.motivoConsulta || ''} ${especialidad}`
+        const coincideBuscador = `${p.nombre} ${p.apellido} ${p.dni} ${p.telefono} ${edadStr} ${p.profesionalNombre || ''} ${p.diasAtencion || ''} ${p.motivoConsulta || ''} ${especialidad} ${pData.frecuencia || ''}`
           .toLowerCase()
           .includes(termino);
         if (!coincideBuscador) return false;
@@ -380,7 +503,7 @@ export default function AdmisionModulo() {
             Admisión de Pacientes y Derivaciones
           </h2>
           <p className="text-xs sm:text-sm text-[#C8D6CF] mt-1 max-w-2xl">
-            Ingreso centralizado, asignación de días y reasignación de terapeutas con historial clínico unificado.
+            Ingreso centralizado, asignación de días, frecuencia y reasignación de terapeutas con sincronía automática en agenda.
           </p>
         </div>
 
@@ -408,7 +531,7 @@ export default function AdmisionModulo() {
                   {editandoId ? 'Editar Datos del Paciente' : 'Nuevo Paciente'}
                 </h3>
                 <p className="text-[11px] text-[#6F7D74]">
-                  {editandoId ? 'Modificando ficha clínica' : 'Fecha y hora se registrarán automáticamente'}
+                  {editandoId ? 'Modificando ficha clínica' : 'Fecha, hora y frecuencia se reflejan en agenda'}
                 </p>
               </div>
             </div>
@@ -428,7 +551,7 @@ export default function AdmisionModulo() {
           {guardadoExito && (
             <div className="mb-4 p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-2xl text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
-              <span>{editandoId ? '¡Datos actualizados con éxito!' : '¡Paciente derivado e ingresado al sistema!'}</span>
+              <span>{editandoId ? '¡Datos actualizados con éxito!' : '¡Paciente derivado y turnos creados en agenda!'}</span>
             </div>
           )}
 
@@ -524,28 +647,44 @@ export default function AdmisionModulo() {
 
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                  Días de Atención / Preferencia
+                  Frecuencia
                 </label>
-                <div className="grid grid-cols-2 gap-2">
-                  <input
-                    type="date"
-                    value={fechaAtencion}
-                    onChange={(e) => setFechaAtencion(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] transition-all [appearance:none] [-webkit-appearance:none]"
-                  />
-                  <input
-                    type="time"
-                    value={horaAtencion}
-                    onChange={(e) => setHoraAtencion(e.target.value)}
-                    className="w-full px-2.5 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] transition-all [appearance:none] [-webkit-appearance:none]"
-                  />
-                </div>
-                {editandoId && diasAtencionActual && (
-                  <span className="text-[9px] text-[#A8532F] font-bold mt-1 block">
-                    Actual: {diasAtencionActual} (Llenar solo para cambiarlo)
-                  </span>
-                )}
+                <select
+                  value={frecuencia}
+                  onChange={(e) => setFrecuencia(e.target.value as FrecuenciaTurno)}
+                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
+                >
+                  <option value="Semanal">Semanal (4 turnos)</option>
+                  <option value="Quincenal">Quincenal (4 turnos)</option>
+                  <option value="Mensual">Mensual (3 turnos)</option>
+                  <option value="Única vez">Única vez (1 turno)</option>
+                </select>
               </div>
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                Fecha de Inicio y Horario
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <input
+                  type="date"
+                  value={fechaAtencion}
+                  onChange={(e) => setFechaAtencion(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] transition-all [appearance:none] [-webkit-appearance:none]"
+                />
+                <input
+                  type="time"
+                  value={horaAtencion}
+                  onChange={(e) => setHoraAtencion(e.target.value)}
+                  className="w-full px-2.5 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] transition-all [appearance:none] [-webkit-appearance:none]"
+                />
+              </div>
+              {editandoId && diasAtencionActual && (
+                <span className="text-[9px] text-[#A8532F] font-bold mt-1 block">
+                  Actual: {diasAtencionActual} (Llenar solo para cambiarlo)
+                </span>
+              )}
             </div>
 
             <div>
@@ -799,6 +938,7 @@ export default function AdmisionModulo() {
                 const esBaja = pData.estado === 'De Baja';
                 const especialidadPaciente = pData.especialidad; 
                 const edadPaciente = pData.edad; 
+                const frecuenciaPaciente = pData.frecuencia;
 
                 const estaEditandoEste = editandoId === paciente.id;
 
@@ -835,6 +975,12 @@ export default function AdmisionModulo() {
                             {paciente.modalidad}
                           </span>
                           
+                          {frecuenciaPaciente && !esBaja && (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                              {frecuenciaPaciente}
+                            </span>
+                          )}
+
                           {especialidadPaciente && !esBaja && (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EFECE6] text-[#4A554E] border border-[#DDD6CC]">
                               {especialidadPaciente}
@@ -964,25 +1110,43 @@ export default function AdmisionModulo() {
                         sinAsignar ? 'bg-amber-100/50 border border-amber-300' : 'bg-[#FAF8F5] border border-[#DDD6CC]'
                       }`}>
                         <span className="text-xs font-bold text-[#1E2923] block">
-                          {sinAsignar ? 'Asignar Terapeuta Inicial y Horarios:' : 'Reasignar Terapeuta y Actualizar Horarios:'}
+                          {sinAsignar ? 'Asignar Terapeuta Inicial y Turnos:' : 'Reasignar Terapeuta y Actualizar Turnos:'}
                         </span>
 
                         <div className="space-y-2">
-                          <div>
-                            <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-0.5">
-                              Profesional
-                            </label>
-                            <select
-                              value={nuevoProfIdSeleccionado}
-                              onChange={(e) => setNuevoProfIdSeleccionado(e.target.value)}
-                              className="w-full px-2.5 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] cursor-pointer"
-                            >
-                              {profesionales.map((p) => (
-                                <option key={p.id} value={p.id}>
-                                  {p.nombre} ({p.diasAtencion} · {p.modalidad})
-                                </option>
-                              ))}
-                            </select>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-0.5">
+                                Profesional
+                              </label>
+                              <select
+                                value={nuevoProfIdSeleccionado}
+                                onChange={(e) => setNuevoProfIdSeleccionado(e.target.value)}
+                                className="w-full px-2.5 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] cursor-pointer"
+                              >
+                                {profesionales.map((p) => (
+                                  <option key={p.id} value={p.id}>
+                                    {p.nombre} ({p.diasAtencion} · {p.modalidad})
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+
+                            <div>
+                              <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-0.5">
+                                Frecuencia
+                              </label>
+                              <select
+                                value={nuevaFrecuenciaReasignacion}
+                                onChange={(e) => setNuevaFrecuenciaReasignacion(e.target.value as FrecuenciaTurno)}
+                                className="w-full px-2.5 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] cursor-pointer"
+                              >
+                                <option value="Semanal">Semanal (4 turnos)</option>
+                                <option value="Quincenal">Quincenal (4 turnos)</option>
+                                <option value="Mensual">Mensual (3 turnos)</option>
+                                <option value="Única vez">Única vez (1 turno)</option>
+                              </select>
+                            </div>
                           </div>
 
                           <div className="grid grid-cols-2 gap-2">

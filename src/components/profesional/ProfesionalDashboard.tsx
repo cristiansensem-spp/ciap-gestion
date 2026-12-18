@@ -45,6 +45,12 @@ interface Props {
   onVolverAdmin?: () => void;
 }
 
+const extraerHoraDeTexto = (texto?: string): string => {
+  if (!texto) return '';
+  const match = texto.match(/(\d{1,2}:\d{2})/);
+  return match ? match[1].padStart(5, '0') : '';
+};
+
 export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   const { user, logout } = useAuth();
 
@@ -69,7 +75,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   // Formulario Izquierdo: SOLO PARA AGENDAR TURNOS NUEVOS
   const [pacienteSeleccionadoId, setPacienteSeleccionadoId] = useState('');
   const [fechaTurno, setFechaTurno] = useState(() => new Date().toISOString().slice(0, 10));
-  const [horaTurno, setHoraTurno] = useState('16:00');
+  const [horaTurno, setHoraTurno] = useState('10:00');
   const [guardandoSesion, setGuardandoSesion] = useState(false);
   const [sesionExito, setSesionExito] = useState(false);
 
@@ -79,7 +85,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   const [nuevoEstadoAsistencia, setNuevoEstadoAsistencia] = useState<'Atendida' | 'No se conectó' | 'Suspendida' | 'Reprogramar'>('Atendida');
   const [motivoGestion, setMotivoGestion] = useState('');
   const [nuevaFechaReprogramacion, setNuevaFechaReprogramacion] = useState(() => new Date().toISOString().slice(0, 10));
-  const [nuevaHoraReprogramacion, setNuevaHoraReprogramacion] = useState('16:00');
+  const [nuevaHoraReprogramacion, setNuevaHoraReprogramacion] = useState('10:00');
   const [guardandoGestion, setGuardandoGestion] = useState(false);
 
   // Validación de permisos dueña
@@ -134,14 +140,14 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     cargarDatos();
   }, [user]);
 
-  // NUEVO FILTRO PARA EL SELECTOR: Ocultar pacientes que ya tienen un turno "Pendiente" de atención
+  // FILTRO PARA EL SELECTOR: Ocultar pacientes que ya tienen un turno "Pendiente" de atención
   const pacientesParaAgendar = useMemo(() => {
     return misPacientes.filter(paciente => {
       const tieneTurnoPendiente = misSesiones.some(sesion => {
         const asis = (sesion as any).estadoAsistencia;
         return sesion.pacienteId === paciente.id && (asis === 'Pendiente' || !asis);
       });
-      return !tieneTurnoPendiente; // Si tiene pendiente, no lo mostramos en la lista para no duplicar agendamiento
+      return !tieneTurnoPendiente;
     });
   }, [misPacientes, misSesiones]);
 
@@ -155,6 +161,25 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
       setPacienteSeleccionadoId('');
     }
   }, [pacientesParaAgendar, pacienteSeleccionadoId]);
+
+  // Sincronizar automáticamente la hora y fecha reales del paciente seleccionado
+  useEffect(() => {
+    if (!pacienteSeleccionadoId) return;
+    const pac = misPacientes.find(p => p.id === pacienteSeleccionadoId) as any;
+    if (!pac) return;
+
+    const horaReal = pac.horaAtencion || extraerHoraDeTexto(pac.diasAtencion);
+    if (horaReal) {
+      setHoraTurno(horaReal);
+    }
+    if (pac.fechaAtencion) {
+      setFechaTurno(pac.fechaAtencion);
+    }
+  }, [pacienteSeleccionadoId, misPacientes]);
+
+  const pacienteSeleccionadoObj = useMemo(() => {
+    return (misPacientes.find(p => p.id === pacienteSeleccionadoId) as any) || null;
+  }, [misPacientes, pacienteSeleccionadoId]);
 
   const toggleColapsar = (id: string) => {
     setTarjetasColapsadas(prev => ({ ...prev, [id]: !prev[id] }));
@@ -183,9 +208,10 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     setGuardandoSesion(true);
     try {
       const pac = misPacientes.find(p => p.id === pacienteSeleccionadoId);
-      const nombrePaciente = pac ? `${pac.nombre} ${pac.apellido}` : 'Paciente Virtual';
+      const nombrePaciente = pac ? `${pac.nombre} ${pac.apellido}` : 'Paciente';
       const idProf = profesionalActual?.id || 'prof-sandra';
       const nomProf = profesionalActual?.nombre || 'Lic. Sandra';
+      const modalidadFinal = pac?.modalidad || 'Presencial';
 
       const sesionPayload: any = {
         pacienteId: pacienteSeleccionadoId,
@@ -194,10 +220,10 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
         profesionalNombre: nomProf,
         fecha: fechaTurno,
         hora: horaTurno,
-        modalidad: 'Virtual',
+        modalidad: modalidadFinal,
         importe: 0,
         estadoPago: 'Pendiente',
-        estadoAsistencia: 'Pendiente' // Siempre entra como pendiente estricto
+        estadoAsistencia: 'Pendiente'
       };
 
       await guardarSesion(sesionPayload);
@@ -205,7 +231,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
       setSesionExito(true);
       setTimeout(() => setSesionExito(false), 3000);
 
-      await cargarDatos(); // Recargar los datos para que el paciente se oculte del selector al tener turno pendiente
+      await cargarDatos();
     } catch (error) {
       console.error('Error al agendar sesión:', error);
       alert('No se pudo agendar el turno.');
@@ -253,7 +279,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
 
       setModalGestionAbierto(false);
       setSesionAGestionar(null);
-      await cargarDatos(); // Al volver de "Pendiente" a otro estado, el paciente reaparece en el selector para la siguiente sesión
+      await cargarDatos();
     } catch (error) {
       console.error('Error al gestionar turno:', error);
       alert('Ocurrió un error al actualizar el estado.');
@@ -296,7 +322,9 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   }, [misLiquidaciones]);
 
   const sesionesDelDiaSeleccionado = useMemo(() => {
-    return misSesiones.filter(s => s.fecha === fechaSeleccionadaAgenda);
+    return misSesiones
+      .filter(s => s.fecha === fechaSeleccionadaAgenda)
+      .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''));
   }, [misSesiones, fechaSeleccionadaAgenda]);
 
   const diasSemanaCalculados = useMemo(() => {
@@ -344,7 +372,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     const esBaja = pData.estado === 'De Baja';
     if (esBaja) return false; 
 
-    return `${p.nombre} ${p.apellido} ${p.dni} ${p.diasAtencion || ''}`
+    return `${p.nombre} ${p.apellido} ${p.dni} ${p.diasAtencion || ''} ${pData.frecuencia || ''}`
       .toLowerCase()
       .includes(busqueda.toLowerCase());
   });
@@ -471,7 +499,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
           <div>
             <div className="flex items-center gap-2 mb-1">
               <span className="text-[10px] font-bold tracking-widest text-[#E3A382] uppercase">
-                Consultorio Virtual
+                Consultorio Digital
               </span>
               <span className="text-[#8C9B91]">•</span>
               <span className="text-xs font-semibold text-emerald-200">
@@ -484,7 +512,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
             <p className="text-xs sm:text-sm text-[#C8D6CF] mt-1 max-w-xl">
               {pestañaActiva === 'liquidaciones' 
                 ? 'Historial de pagos acreditados y fondos en espera de liquidación de los viernes.' 
-                : 'Agenda semanal sincronizada con recepción y confirmación de turnos virtuales.'}
+                : 'Agenda semanal sincronizada con recepción (turnos presenciales y virtuales).'}
             </p>
           </div>
 
@@ -656,6 +684,19 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                         ))}
                       </select>
                     )}
+
+                    {pacienteSeleccionadoObj && (
+                      <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[10px]">
+                        <span className="px-2 py-0.5 rounded-md font-bold bg-[#EBF2EE] text-[#223D30] border border-[#C5D9CD]">
+                          {pacienteSeleccionadoObj.modalidad}
+                        </span>
+                        {pacienteSeleccionadoObj.frecuencia && (
+                          <span className="px-2 py-0.5 rounded-md font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                            {pacienteSeleccionadoObj.frecuencia}
+                          </span>
+                        )}
+                      </div>
+                    )}
                   </div>
 
                   {/* CAMPOS FECHA Y HORA BIEN SEPARADOS */}
@@ -768,7 +809,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                                   <span>Suspendida</span>
                                 </span>
                               )}
-                               {asistencia === 'Reprogramar' && (
+                              {asistencia === 'Reprogramar' && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200 flex items-center gap-1">
                                   <CalendarClock className="w-3 h-3 text-sky-600" />
                                   <span>Reprogramada</span>
@@ -856,6 +897,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 </div>
               ) : (
                 pacientesFiltrados.map((paciente) => {
+                  const pData = paciente as any;
                   const estaColapsada = tarjetasColapsadas[paciente.id] ?? false;
                   const totalNotas = paciente.historialNotas?.length || 0;
                   const ultimaNota = totalNotas > 0 ? paciente.historialNotas[totalNotas - 1] : null;
@@ -874,6 +916,11 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EBF2EE] text-[#223D30] border border-[#C5D9CD]">
                               {paciente.modalidad}
                             </span>
+                            {pData.frecuencia && (
+                              <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                                {pData.frecuencia}
+                              </span>
+                            )}
                             {paciente.diasAtencion && (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#FAF8F5] text-zinc-700 border border-[#DDD6CC] flex items-center gap-1">
                                 <CalendarIcon className="w-3 h-3 text-[#A8532F]" />
@@ -1039,7 +1086,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                           </span>
 
                           <div className="flex items-center gap-1.5">
-                             {asistencia === 'Pendiente' && (
+                            {asistencia === 'Pendiente' && (
                               <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded-md border border-amber-200">
                                 Agendado
                               </span>
@@ -1054,7 +1101,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                                 Suspendida
                               </span>
                             )}
-                             {asistencia === 'Reprogramar' && (
+                            {asistencia === 'Reprogramar' && (
                               <span className="text-[10px] font-bold text-sky-700 bg-sky-50 px-1.5 py-0.5 rounded-md border border-sky-200">
                                 Reprogramada
                               </span>
@@ -1100,7 +1147,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
             <div className="flex items-center justify-between pb-3 border-b border-[#F0EBE3]">
               <div className="flex items-center gap-2.5">
                 <div className={`w-8 h-8 rounded-xl flex items-center justify-center ${
-                   nuevoEstadoAsistencia === 'Reprogramar' ? 'bg-sky-50 text-sky-600' : 'bg-emerald-50 text-[#1E5C38]'
+                  nuevoEstadoAsistencia === 'Reprogramar' ? 'bg-sky-50 text-sky-600' : 'bg-emerald-50 text-[#1E5C38]'
                 }`}>
                   {nuevoEstadoAsistencia === 'Reprogramar' ? <CalendarClock className="w-4 h-4" /> : <Edit3 className="w-4 h-4" />}
                 </div>
@@ -1119,8 +1166,8 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
 
             <div className="space-y-4 text-xs">
               <div className="flex items-center justify-between bg-[#FAF8F5] p-3 rounded-xl border border-[#DDD6CC]">
-                 <span className="font-bold text-[#1E2923]">{sesionAGestionar.pacienteNombre}</span>
-                 <span className="font-mono text-[#A8532F] font-bold">{sesionAGestionar.fecha} {sesionAGestionar.hora}</span>
+                <span className="font-bold text-[#1E2923]">{sesionAGestionar.pacienteNombre}</span>
+                <span className="font-mono text-[#A8532F] font-bold">{sesionAGestionar.fecha} {sesionAGestionar.hora}</span>
               </div>
 
               <div>
@@ -1152,35 +1199,35 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 />
               </div>
 
-               {/* Si es reprogramar, pedimos nueva fecha y hora */}
-               {nuevoEstadoAsistencia === 'Reprogramar' && (
-                 <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#F0EBE3]">
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-[#3C4A42] mb-1">
-                        Nueva Fecha
-                      </label>
-                      <input
-                        type="date"
-                        required
-                        value={nuevaFechaReprogramacion}
-                        onChange={(e) => setNuevaFechaReprogramacion(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-lg text-xs font-medium [appearance:none] [-webkit-appearance:none]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block text-[10px] font-bold uppercase text-[#3C4A42] mb-1">
-                        Nueva Hora
-                      </label>
-                      <input
-                        type="time"
-                        required
-                        value={nuevaHoraReprogramacion}
-                        onChange={(e) => setNuevaHoraReprogramacion(e.target.value)}
-                        className="w-full px-2 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-lg text-xs font-medium [appearance:none] [-webkit-appearance:none]"
-                      />
-                    </div>
-                 </div>
-               )}
+              {/* Si es reprogramar, pedimos nueva fecha y hora */}
+              {nuevoEstadoAsistencia === 'Reprogramar' && (
+                <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#F0EBE3]">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#3C4A42] mb-1">
+                      Nueva Fecha
+                    </label>
+                    <input
+                      type="date"
+                      required
+                      value={nuevaFechaReprogramacion}
+                      onChange={(e) => setNuevaFechaReprogramacion(e.target.value)}
+                      className="w-full px-2 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-lg text-xs font-medium [appearance:none] [-webkit-appearance:none]"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-[#3C4A42] mb-1">
+                      Nueva Hora
+                    </label>
+                    <input
+                      type="time"
+                      required
+                      value={nuevaHoraReprogramacion}
+                      onChange={(e) => setNuevaHoraReprogramacion(e.target.value)}
+                      className="w-full px-2 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-lg text-xs font-medium [appearance:none] [-webkit-appearance:none]"
+                    />
+                  </div>
+                </div>
+              )}
 
               <div className="flex items-center justify-end gap-2 pt-2">
                 <button
