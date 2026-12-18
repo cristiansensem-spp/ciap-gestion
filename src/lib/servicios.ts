@@ -267,14 +267,15 @@ export const eliminarSesion = async (id: string) => {
   await deleteDoc(docRef);
 };
 
-// Liquidación de los viernes: 60% profesional y 40% retención CIAP
+// Liquidación de los viernes o en el día: 60% profesional y 40% retención CIAP
 export const liquidarSesionesProfesional = async (
   sesionesIds: string[],
   profesional: { id: string; nombre: string; porcentaje: number },
   montoTotalRecaudado: number,
   montoNetoLiquidado: number,
   cuentaSalida: CuentaDestino,
-  numeroComprobante: string
+  numeroComprobante: string,
+  comprobanteAdjunto?: { dataUrl?: string; nombre?: string; tipo?: string }
 ) => {
   const timestampHumano = obtenerFechaHoraActual();
 
@@ -287,7 +288,7 @@ export const liquidarSesionesProfesional = async (
   }
 
   const retencionCiap = montoTotalRecaudado - montoNetoLiquidado;
-  const docGastoRef = await addDoc(collection(db, 'gastos'), {
+  const payloadGasto: Record<string, any> = {
     concepto: 'Honorarios Profesionales',
     importe: montoNetoLiquidado,
     cuentaSalida,
@@ -297,7 +298,15 @@ export const liquidarSesionesProfesional = async (
     fechaRegistro: timestampHumano,
     fechaIso: new Date().toISOString(),
     creadoEn: serverTimestamp()
-  });
+  };
+
+  if (comprobanteAdjunto?.dataUrl) {
+    payloadGasto.comprobanteData = comprobanteAdjunto.dataUrl;
+    payloadGasto.comprobanteNombre = comprobanteAdjunto.nombre || 'comprobante';
+    payloadGasto.comprobanteTipo = comprobanteAdjunto.tipo || 'image/jpeg';
+  }
+
+  const docGastoRef = await addDoc(collection(db, 'gastos'), payloadGasto);
 
   return docGastoRef.id;
 };

@@ -36,8 +36,60 @@ import {
   UserCheck,
   Trash2,
   DoorOpen,
-  User
+  User,
+  Upload,
+  Paperclip
 } from 'lucide-react';
+
+// Comprime imágenes a JPEG ligero para guardarlas directo en Firestore sin superar el límite de 1MB
+const procesarComprobanteArchivo = (file: File): Promise<{ dataUrl: string; nombre: string; tipo: string }> => {
+  return new Promise((resolve, reject) => {
+    if (file.type === 'application/pdf') {
+      if (file.size > 650 * 1024) {
+        reject(new Error('El PDF supera los 650 KB. Sacale una captura/foto y subila como imagen para comprimirla automáticamente.'));
+        return;
+      }
+      const reader = new FileReader();
+      reader.onload = () => resolve({ dataUrl: String(reader.result), nombre: file.name, tipo: 'application/pdf' });
+      reader.onerror = () => reject(new Error('No se pudo leer el archivo PDF.'));
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    if (file.type.startsWith('image/')) {
+      const reader = new FileReader();
+      reader.onload = (e) => {
+        const img = new Image();
+        img.onload = () => {
+          const MAX_WIDTH = 1100;
+          let { width, height } = img;
+          if (width > MAX_WIDTH) {
+            height = Math.round((height * MAX_WIDTH) / width);
+            width = MAX_WIDTH;
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = width;
+          canvas.height = height;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            reject(new Error('No se pudo procesar la imagen.'));
+            return;
+          }
+          ctx.drawImage(img, 0, 0, width, height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.72);
+          resolve({ dataUrl, nombre: file.name, tipo: 'image/jpeg' });
+        };
+        img.onerror = () => reject(new Error('La imagen no es válida.'));
+        img.src = String(e.target?.result || '');
+      };
+      reader.onerror = () => reject(new Error('No se pudo leer la imagen.'));
+      reader.readAsDataURL(file);
+      return;
+    }
+
+    reject(new Error('Formato no soportado. Subí una imagen (JPG/PNG) o un PDF liviano.'));
+  });
+};
 
 export default function CajaModulo() {
   const { user } = useAuth();
@@ -69,6 +121,8 @@ export default function CajaModulo() {
   const [sesionesSeleccionadasLiquidacion, setSesionesSeleccionadasLiquidacion] = useState<string[]>([]);
   const [cuentaLiquidacionSalida, setCuentaLiquidacionSalida] = useState<CuentaDestino>('Santander');
   const [comprobanteLiquidacion, setComprobanteLiquidacion] = useState('');
+  const [comprobanteAdjunto, setComprobanteAdjunto] = useState<{ dataUrl: string; nombre: string; tipo: string } | null>(null);
+  const [errorAdjunto, setErrorAdjunto] = useState('');
   const [procesandoLiquidacion, setProcesandoLiquidacion] = useState(false);
   const [liquidacionExito, setLiquidacionExito] = useState(false);
 
@@ -281,6 +335,24 @@ export default function CajaModulo() {
     }
   };
 
+  const handleSeleccionarArchivoComprobante = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    setErrorAdjunto('');
+    if (!file) {
+      setComprobanteAdjunto(null);
+      return;
+    }
+
+    try {
+      const procesado = await procesarComprobanteArchivo(file);
+      setComprobanteAdjunto(procesado);
+    } catch (err: any) {
+      setComprobanteAdjunto(null);
+      setErrorAdjunto(err?.message || 'No se pudo adjuntar el comprobante.');
+      e.target.value = '';
+    }
+  };
+
   const toggleColapsarTarjeta = (id: string) => {
     setTarjetasColapsadas(prev => ({
       ...prev,
@@ -385,7 +457,6 @@ export default function CajaModulo() {
   const datosMercadoPago = useMemo(() => calcularPorCuenta('Mercado Pago'), [sesionesParaMetricas, gastosParaMetricas]);
   const datosEfectivo = useMemo(() => calcularPorCuenta('Efectivo'), [sesionesParaMetricas, gastosParaMetricas]);
 
-  // Sesiones pendientes del profesional filtrado arriba (para el botón superior)
   const sesionesPendientesFiltroSuperior = useMemo(() => {
     if (!profesionalFiltroObj) return [];
     return sesiones.filter(s => {
@@ -400,7 +471,6 @@ export default function CajaModulo() {
     return Math.round((bruto * 60) / 100);
   }, [sesionesPendientesFiltroSuperior]);
 
-  // Todas las sesiones cobradas pendientes de liquidar del profesional activo en el modal
   const sesionesDisponiblesEnModal = useMemo(() => {
     if (!profesionalALiquidar) return [];
     return sesiones.filter(s => {
@@ -410,22 +480,24 @@ export default function CajaModulo() {
     });
   }, [sesiones, profesionalALiquidar]);
 
-  // Abrir modal masivo (desde el banner superior) con todas tildadas por defecto
   const handleAbrirModalMasivo = () => {
     if (!profesionalFiltroObj || sesionesPendientesFiltroSuperior.length === 0) return;
     setProfesionalALiquidar({ id: profesionalFiltroObj.id, nombre: profesionalFiltroObj.nombre });
     setSesionesSeleccionadasLiquidacion(sesionesPendientesFiltroSuperior.map(s => s.id));
     setCuentaLiquidacionSalida(sesionesPendientesFiltroSuperior[0]?.cuentaDestino || 'Santander');
     setComprobanteLiquidacion('');
+    setComprobanteAdjunto(null);
+    setErrorAdjunto('');
     setModalLiquidacionAbierto(true);
   };
 
-  // Abrir modal puntual (desde el botón "Liquidar ahora" de una tarjeta presencial)
   const handleAbrirModalSesionUnica = (sesion: Sesion) => {
     setProfesionalALiquidar({ id: sesion.profesionalId, nombre: sesion.profesionalNombre });
     setSesionesSeleccionadasLiquidacion([sesion.id]);
     setCuentaLiquidacionSalida(sesion.cuentaDestino || 'Efectivo');
     setComprobanteLiquidacion('Liquidación en el momento');
+    setComprobanteAdjunto(null);
+    setErrorAdjunto('');
     setModalLiquidacionAbierto(true);
   };
 
@@ -435,7 +507,6 @@ export default function CajaModulo() {
     );
   };
 
-  // Totales dinámicos según las sesiones tildadas en el modal
   const sesionesElegidasParaLiquidar = useMemo(() => {
     return sesionesDisponiblesEnModal.filter(s => sesionesSeleccionadasLiquidacion.includes(s.id));
   }, [sesionesDisponiblesEnModal, sesionesSeleccionadasLiquidacion]);
@@ -464,7 +535,8 @@ export default function CajaModulo() {
         totalRecaudadoParaLiquidar,
         netoTransferir,
         cuentaLiquidacionSalida,
-        comprobanteLiquidacion.trim() || 'Liquidación Honorarios'
+        comprobanteLiquidacion.trim() || 'Liquidación Honorarios',
+        comprobanteAdjunto || undefined
       );
 
       setLiquidacionExito(true);
@@ -474,6 +546,8 @@ export default function CajaModulo() {
         setProfesionalALiquidar(null);
         setSesionesSeleccionadasLiquidacion([]);
         setComprobanteLiquidacion('');
+        setComprobanteAdjunto(null);
+        setErrorAdjunto('');
         await cargarDatos();
       }, 1500);
     } catch (error) {
@@ -530,7 +604,6 @@ export default function CajaModulo() {
             </p>
           </div>
 
-          {/* Totales Globales, Saldo Neto y Botón Liquidar Honorarios */}
           <div className="flex items-center gap-2.5 flex-wrap">
             <div className="bg-[#2D4D3D] px-3.5 py-2 rounded-2xl border border-[#3C614E]">
               <span className="text-[10px] font-bold tracking-wider uppercase text-amber-200 block">
@@ -586,7 +659,6 @@ export default function CajaModulo() {
           </div>
         </div>
 
-        {/* CÁPSULAS DE LAS 4 CUENTAS (INGRESO VS SALDO NETO) */}
         <div>
           <div className="flex items-center justify-between mb-2.5">
             <span className="text-[11px] font-bold uppercase tracking-wider text-[#C8D6CF]">
@@ -725,7 +797,6 @@ export default function CajaModulo() {
             </button>
           </div>
 
-          {/* SELECTOR DE TIPO DE INGRESO: SESIÓN VS ALQUILER DE CONSULTORIO */}
           <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-1 rounded-2xl border border-[#DDD6CC]">
             <button
               type="button"
@@ -1374,7 +1445,7 @@ export default function CajaModulo() {
 
       </div>
 
-      {/* MODAL DE LIQUIDACIÓN CON SELECCIÓN INDIVIDUAL (EN EL MOMENTO O VIERNES) */}
+      {/* MODAL DE LIQUIDACIÓN CON SELECCIÓN INDIVIDUAL Y ADJUNTO DE COMPROBANTE */}
       {modalLiquidacionAbierto && profesionalALiquidar && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white border border-[#E8E3DA] rounded-3xl p-6 sm:p-7 max-w-xl w-full shadow-xl space-y-4 max-h-[90vh] overflow-y-auto">
@@ -1406,13 +1477,13 @@ export default function CajaModulo() {
                 <CheckCircle2 className="w-10 h-10 text-[#1E5C38] mx-auto" />
                 <h4 className="text-sm font-bold text-[#1E5C38]">¡Liquidación asentada con éxito!</h4>
                 <p className="text-xs text-[#2E8B57]">
-                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado automáticamente en Gastos Operativos y descontado de {cuentaLiquidacionSalida}.
+                  El egreso de ${netoTransferir.toLocaleString('es-AR')} fue registrado en Gastos Operativos y {comprobanteAdjunto ? 'el comprobante ya está disponible en el panel del profesional.' : `descontado de ${cuentaLiquidacionSalida}.`}
                 </p>
               </div>
             ) : (
               <div className="space-y-4 text-xs">
                 
-                {/* LISTA DESGLOSADA CON CHECKBOX PARA ELEGIR QUÉ PACIENTES LIQUIDAR */}
+                {/* LISTA DESGLOSADA CON CHECKBOX */}
                 <div className="space-y-1.5">
                   <div className="flex items-center justify-between flex-wrap gap-1">
                     <span className="text-[11px] font-bold uppercase tracking-wider text-[#3C4A42]">
@@ -1485,7 +1556,7 @@ export default function CajaModulo() {
                   </div>
                 </div>
 
-                {/* Desglose de Cálculo Total según lo tildado */}
+                {/* Desglose de Cálculo Total */}
                 <div className="bg-[#FAF8F5] border border-[#DDD6CC] rounded-2xl p-4 space-y-2">
                   <div className="flex items-center justify-between">
                     <span className="text-[#6F7D74]">Total Recaudado (Sesiones tildadas):</span>
@@ -1505,7 +1576,7 @@ export default function CajaModulo() {
                   </div>
                 </div>
 
-                {/* Selección de Cuenta de Salida y Comprobante */}
+                {/* Cuenta y Referencia */}
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-[11px] font-bold uppercase text-[#3C4A42] mb-1">
@@ -1531,10 +1602,54 @@ export default function CajaModulo() {
                       type="text"
                       value={comprobanteLiquidacion}
                       onChange={(e) => setComprobanteLiquidacion(e.target.value)}
-                      placeholder="Ej: Efectivo en mano / Transf. 984512"
+                      placeholder="Ej: Transf. 984512"
                       className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs"
                     />
                   </div>
+                </div>
+
+                {/* ADJUNTAR COMPROBANTE PARA EL PROFESIONAL */}
+                <div className="p-3.5 bg-[#FAF8F5] border border-dashed border-[#C9C1B4] rounded-2xl space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[11px] font-bold text-[#1E2923] flex items-center gap-1.5">
+                      <Paperclip className="w-3.5 h-3.5 text-[#A8532F]" />
+                      Adjuntar Comprobante (lo verá el profesional)
+                    </span>
+                    <span className="text-[10px] text-[#6F7D74]">Imagen o PDF</span>
+                  </div>
+
+                  {!comprobanteAdjunto ? (
+                    <label className="flex items-center justify-center gap-2 py-2.5 px-3 bg-white hover:bg-[#F2EFE9] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#223D30] cursor-pointer transition-colors">
+                      <Upload className="w-4 h-4 text-[#A8532F]" />
+                      <span>Elegir foto / captura o PDF</span>
+                      <input
+                        type="file"
+                        accept="image/*,application/pdf"
+                        onChange={handleSeleccionarArchivoComprobante}
+                        className="hidden"
+                      />
+                    </label>
+                  ) : (
+                    <div className="flex items-center justify-between gap-2 bg-[#EAF5EF] border border-[#BCE1CC] px-3 py-2 rounded-xl">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <CheckCircle2 className="w-4 h-4 text-[#2E8B57] shrink-0" />
+                        <span className="text-xs font-semibold text-[#1E5C38] truncate">
+                          {comprobanteAdjunto.nombre}
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setComprobanteAdjunto(null)}
+                        className="text-[11px] font-bold text-rose-700 hover:underline shrink-0 cursor-pointer"
+                      >
+                        Quitar
+                      </button>
+                    </div>
+                  )}
+
+                  {errorAdjunto && (
+                    <p className="text-[11px] text-rose-700 font-semibold">{errorAdjunto}</p>
+                  )}
                 </div>
 
                 <div className="flex items-center justify-end gap-2 pt-3 border-t border-[#F0EBE3]">

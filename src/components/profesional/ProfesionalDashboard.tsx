@@ -38,7 +38,9 @@ import {
   CalendarClock,
   X,
   Trash2,
-  Edit3 
+  Edit3,
+  Eye,
+  Download
 } from 'lucide-react';
 
 interface Props {
@@ -87,6 +89,15 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   const [nuevaFechaReprogramacion, setNuevaFechaReprogramacion] = useState(() => new Date().toISOString().slice(0, 10));
   const [nuevaHoraReprogramacion, setNuevaHoraReprogramacion] = useState('10:00');
   const [guardandoGestion, setGuardandoGestion] = useState(false);
+
+  // Visor móvil de comprobante de liquidación
+  const [comprobanteViendo, setComprobanteViendo] = useState<{
+    dataUrl: string;
+    nombre: string;
+    tipo: string;
+    fecha: string;
+    importe: number;
+  } | null>(null);
 
   // Validación de permisos dueña
   const esSandra = user?.email?.toLowerCase().includes('sandra') || user?.email === 'sandell661@gmail.com';
@@ -140,7 +151,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     cargarDatos();
   }, [user]);
 
-  // FILTRO PARA EL SELECTOR: Ocultar pacientes que ya tienen un turno "Pendiente" de atención
   const pacientesParaAgendar = useMemo(() => {
     return misPacientes.filter(paciente => {
       const tieneTurnoPendiente = misSesiones.some(sesion => {
@@ -151,7 +161,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     });
   }, [misPacientes, misSesiones]);
 
-  // Autoseleccionar el primer paciente disponible si la lista cambia y no hay ninguno seleccionado
   useEffect(() => {
     if (pacientesParaAgendar.length > 0) {
       if (!pacienteSeleccionadoId || !pacientesParaAgendar.find(p => p.id === pacienteSeleccionadoId)) {
@@ -162,7 +171,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     }
   }, [pacientesParaAgendar, pacienteSeleccionadoId]);
 
-  // Sincronizar automáticamente la hora y fecha reales del paciente seleccionado
   useEffect(() => {
     if (!pacienteSeleccionadoId) return;
     const pac = misPacientes.find(p => p.id === pacienteSeleccionadoId) as any;
@@ -191,7 +199,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     ? 'Lic. Sandra' 
     : user?.email;
 
-  // 1. Lógica para Agendar Turno (Solo crea el turno en "Pendiente")
   const handleSubmitAgendar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pacienteSeleccionadoId) return;
@@ -240,7 +247,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     }
   };
 
-  // 2. Abrir Modal de Gestión desde la Agenda
   const abrirModalGestion = (sesion: Sesion) => {
     setSesionAGestionar(sesion);
     setNuevoEstadoAsistencia('Atendida');
@@ -250,7 +256,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     setModalGestionAbierto(true);
   };
 
-  // 3. Confirmar la Gestión (Atender, Cancelar, Reprogramar)
   const handleConfirmarGestion = async () => {
     if (!sesionAGestionar) return;
     
@@ -288,7 +293,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
     }
   };
 
-  // 4. Borrar Sesión (EXCLUSIVO SANDRA)
   const handleBorrarSesion = async (sesionId: string, nombrePaciente: string) => {
     if (!esSandra) return; 
     if (!window.confirm(`¿Estás segura de eliminar permanentemente el turno de ${nombrePaciente} de la agenda?`)) return;
@@ -300,6 +304,20 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
       console.error('Error eliminando sesión:', e);
       alert('Error al intentar borrar la sesión.');
     }
+  };
+
+  const irAFechaTurno = (fechaIso: string) => {
+    if (!fechaIso) return;
+    setFechaSeleccionadaAgenda(fechaIso);
+    setFechaTurno(fechaIso);
+    setFechaBaseSemana(new Date(`${fechaIso}T12:00:00`));
+  };
+
+  const formatearFechaCorta = (iso: string) => {
+    if (!iso) return '';
+    const d = new Date(`${iso}T12:00:00`);
+    if (isNaN(d.getTime())) return iso;
+    return d.toLocaleDateString('es-AR', { weekday: 'short', day: '2-digit', month: 'short' });
   };
 
   const porcHon = 60;
@@ -326,6 +344,20 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
       .filter(s => s.fecha === fechaSeleccionadaAgenda)
       .sort((a, b) => (a.hora || '').localeCompare(b.hora || ''));
   }, [misSesiones, fechaSeleccionadaAgenda]);
+
+  // Próximos turnos pendientes (semanales, quincenales y mensuales ordenados cronológicamente)
+  const proximosTurnosPendientes = useMemo(() => {
+    return misSesiones
+      .filter(s => {
+        const asis = (s as any).estadoAsistencia;
+        return asis === 'Pendiente' || !asis;
+      })
+      .sort((a, b) => {
+        const cmpFecha = (a.fecha || '').localeCompare(b.fecha || '');
+        if (cmpFecha !== 0) return cmpFecha;
+        return (a.hora || '').localeCompare(b.hora || '');
+      });
+  }, [misSesiones]);
 
   const diasSemanaCalculados = useMemo(() => {
     const diaSemana = fechaBaseSemana.getDay();
@@ -511,7 +543,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
             </h2>
             <p className="text-xs sm:text-sm text-[#C8D6CF] mt-1 max-w-xl">
               {pestañaActiva === 'liquidaciones' 
-                ? 'Historial de pagos acreditados y fondos en espera de liquidación de los viernes.' 
+                ? 'Historial de pagos acreditados, comprobantes y fondos en espera de liquidación.' 
                 : 'Agenda semanal sincronizada con recepción (turnos presenciales y virtuales).'}
             </p>
           </div>
@@ -638,11 +670,11 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
               </div>
             </div>
 
-            {/* GRID DE 2 COLUMNAS: FORMULARIO + AGENDA */}
+            {/* GRID DE 2 COLUMNAS: AGENDA DEL DÍA + FORMULARIO (En celular muestra primero la Agenda del Día) */}
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
               
               {/* COLUMNA 1: FORMULARIO SÓLO PARA AGENDAR NUEVO TURNO */}
-              <div className="lg:col-span-5 bg-white border border-[#E8E3DA] rounded-3xl p-5 sm:p-6 shadow-xs">
+              <div className="order-2 lg:order-1 lg:col-span-5 bg-white border border-[#E8E3DA] rounded-3xl p-5 sm:p-6 shadow-xs">
                 <div className="flex items-center gap-3 pb-4 mb-4 border-b border-[#F0EBE3]">
                   <div className="w-9 h-9 rounded-2xl bg-[#223D30] text-white flex items-center justify-center shrink-0">
                     <CalendarClock className="w-4 h-4 text-emerald-300" />
@@ -699,7 +731,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                     )}
                   </div>
 
-                  {/* CAMPOS FECHA Y HORA BIEN SEPARADOS */}
                   <div className="grid grid-cols-2 gap-3 sm:gap-4">
                     <div className="min-w-0">
                       <label className="block text-[10px] sm:text-[11px] font-bold uppercase text-[#3C4A42] mb-1">
@@ -730,7 +761,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
 
                   <div className="p-3 bg-sky-50 rounded-xl border border-sky-200 text-[11px] text-sky-800 space-y-1">
                     <span className="font-bold block">Paso 1: Agendar</span>
-                    <p>Al confirmar, el turno se creará como <strong className="font-bold">Pendiente</strong> en la agenda de la derecha. Desde allí podrás gestionar si asistió o faltó.</p>
+                    <p>Al confirmar, el turno se creará como <strong className="font-bold">Pendiente</strong> en la agenda. Desde allí podrás gestionar si asistió o faltó.</p>
                   </div>
 
                   <button
@@ -744,7 +775,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
               </div>
 
               {/* COLUMNA 2: AGENDA DEL DÍA SELECCIONADO */}
-              <div className="lg:col-span-7 bg-white border border-[#E8E3DA] rounded-3xl p-5 sm:p-6 shadow-xs">
+              <div className="order-1 lg:order-2 lg:col-span-7 bg-white border border-[#E8E3DA] rounded-3xl p-5 sm:p-6 shadow-xs">
                 <div className="pb-4 mb-4 border-b border-[#F0EBE3] flex items-center justify-between">
                   <div>
                     <h3 className="text-sm font-bold text-[#1E2923]">Agenda del Día</h3>
@@ -759,7 +790,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
 
                 <div className="space-y-2.5 max-h-[500px] overflow-y-auto pr-1">
                   {sesionesDelDiaSeleccionado.length === 0 ? (
-                    <div className="py-20 text-center text-[#8C9B91] text-xs">
+                    <div className="py-12 sm:py-20 text-center text-[#8C9B91] text-xs">
                       No tenés turnos asentados para este día.
                     </div>
                   ) : (
@@ -772,19 +803,16 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                           key={sesion.id}
                           className="p-4 bg-[#FAF8F5] hover:bg-white border border-[#DDD6CC] rounded-2xl transition-all shadow-2xs space-y-2.5"
                         >
-                          <div className="flex items-center justify-between">
+                          <div className="flex items-center justify-between gap-2">
                             <span className="text-sm font-bold text-[#1E2923]">{sesion.pacienteNombre}</span>
-                            <div className="flex gap-2 items-center">
-                              <span className="text-xs font-mono font-bold bg-white px-2.5 py-1 rounded-lg border border-[#DDD6CC] text-[#A8532F] flex items-center gap-1">
-                                <Clock className="w-3 h-3" />
-                                {sesion.hora} hs
-                              </span>
-                            </div>
+                            <span className="text-xs font-mono font-bold bg-white px-2.5 py-1 rounded-lg border border-[#DDD6CC] text-[#A8532F] flex items-center gap-1 shrink-0">
+                              <Clock className="w-3 h-3" />
+                              {sesion.hora} hs
+                            </span>
                           </div>
 
-                          <div className="flex items-center justify-between text-xs pt-1">
+                          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 text-xs pt-1">
                             <div className="flex items-center gap-2 flex-wrap">
-                              {/* ETIQUETAS DE ESTADO */}
                               {asistencia === 'Pendiente' && (
                                 <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200 flex items-center gap-1">
                                   <Clock className="w-3 h-3 text-amber-600" />
@@ -822,7 +850,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                               </span>
                             </div>
                             
-                            <div className="flex items-center gap-3">
+                            <div className="flex items-center justify-between sm:justify-end gap-3">
                               {!requiereCobro ? (
                                 <span className="text-[10px] text-zinc-400 font-semibold italic">Cobro al atender</span>
                               ) : (
@@ -831,11 +859,11 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                                 </span>
                               )}
                               
-                              <div className="flex items-center gap-1.5 border-l border-[#DDD6CC] pl-3 ml-1">
+                              <div className="flex items-center gap-1.5 sm:border-l sm:border-[#DDD6CC] sm:pl-3 sm:ml-1">
                                 <button
                                   type="button"
                                   onClick={() => abrirModalGestion(sesion)}
-                                  className="flex items-center gap-1 px-2.5 py-1 bg-white border border-[#DDD6CC] hover:bg-[#EFECE6] text-[#223D30] rounded-xl font-bold transition-all shadow-2xs cursor-pointer"
+                                  className="flex items-center gap-1 px-2.5 py-1.5 bg-white border border-[#DDD6CC] hover:bg-[#EFECE6] text-[#223D30] rounded-xl font-bold transition-all shadow-2xs cursor-pointer"
                                 >
                                   <Edit3 className="w-3.5 h-3.5" />
                                   <span>Gestionar</span>
@@ -862,6 +890,77 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 </div>
               </div>
 
+            </div>
+
+            {/* NUEVO APARTADO MÓVIL-AMIGABLE: PRÓXIMOS TURNOS PENDIENTES (SEMANA / QUINCENA / MES) */}
+            <div className="bg-white border border-[#E8E3DA] rounded-3xl p-5 sm:p-6 shadow-xs space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-[#F0EBE3]">
+                <div>
+                  <h3 className="text-sm font-bold text-[#1E2923] flex items-center gap-2">
+                    <CalendarClock className="w-4 h-4 text-[#A8532F]" />
+                    <span>Próximos Turnos Pendientes</span>
+                  </h3>
+                  <p className="text-[11px] text-[#6F7D74]">
+                    Todas tus fechas próximas (semanales, quincenales y mensuales) en un solo vistazo.
+                  </p>
+                </div>
+                <span className="self-start sm:self-auto text-xs font-bold font-mono bg-amber-50 text-amber-800 border border-amber-200 px-3 py-1 rounded-xl">
+                  {proximosTurnosPendientes.length} pendientes
+                </span>
+              </div>
+
+              {proximosTurnosPendientes.length === 0 ? (
+                <div className="py-10 text-center text-[#8C9B91] text-xs">
+                  No tenés próximos turnos pendientes agendados.
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 max-h-[420px] overflow-y-auto pr-1">
+                  {proximosTurnosPendientes.map((sesion) => (
+                    <div
+                      key={sesion.id}
+                      className="p-3.5 bg-[#FAF8F5] hover:bg-white border border-[#DDD6CC] rounded-2xl transition-all shadow-2xs flex flex-col justify-between gap-2.5"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <span className="text-sm font-bold text-[#1E2923] block truncate">
+                            {sesion.pacienteNombre}
+                          </span>
+                          <div className="flex items-center gap-1.5 mt-1 flex-wrap text-[11px] text-[#6F7D74]">
+                            <span className="font-semibold capitalize text-[#223D30]">
+                              {formatearFechaCorta(sesion.fecha)}
+                            </span>
+                            <span>•</span>
+                            <span className="font-mono font-bold text-[#A8532F]">
+                              {sesion.hora} hs
+                            </span>
+                          </div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EBF2EE] text-[#223D30] border border-[#C5D9CD] shrink-0">
+                          {sesion.modalidad}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center justify-between gap-2 pt-2 border-t border-[#EAE4D9]">
+                        <button
+                          type="button"
+                          onClick={() => irAFechaTurno(sesion.fecha)}
+                          className="text-[11px] font-bold text-[#223D30] hover:text-[#A8532F] cursor-pointer"
+                        >
+                          Ver en agenda
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => abrirModalGestion(sesion)}
+                          className="flex items-center gap-1 px-2.5 py-1 bg-white border border-[#DDD6CC] hover:bg-[#EFECE6] text-[#223D30] rounded-lg text-[11px] font-bold cursor-pointer"
+                        >
+                          <Edit3 className="w-3 h-3" />
+                          <span>Gestionar</span>
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
             </div>
 
           </div>
@@ -975,7 +1074,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
           </div>
         )}
 
-        {/* PESTAÑA 3: MIS LIQUIDACIONES (60%) */}
+        {/* PESTAÑA 3: MIS LIQUIDACIONES (60%) + COMPROBANTE */}
         {pestañaActiva === 'liquidaciones' && (
           <div className="space-y-6">
             
@@ -984,7 +1083,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 <div>
                   <h3 className="text-base font-bold text-[#1E2923]">Historial de Liquidaciones de Honorarios</h3>
                   <p className="text-xs text-[#6F7D74]">
-                    Comprobantes y transferencias enviadas por Administración de Centro CIAP los viernes (60% honorarios).
+                    Comprobantes y transferencias enviadas por Administración de Centro CIAP (60% honorarios).
                   </p>
                 </div>
 
@@ -1000,42 +1099,66 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  {misLiquidaciones.map((liq) => (
-                    <div 
-                      key={liq.id}
-                      className="border border-[#EFECE6] bg-[#FCFBF9] hover:bg-white rounded-2xl p-4 transition-all shadow-2xs space-y-2.5"
-                    >
-                      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                        <div className="flex items-center gap-3">
-                          <div className="w-9 h-9 rounded-2xl bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] flex items-center justify-center shrink-0">
-                            <BadgeCheck className="w-5 h-5 text-[#2E8B57]" />
+                  {misLiquidaciones.map((liq) => {
+                    const lData = liq as any;
+                    const tieneComprobante = Boolean(lData.comprobanteData);
+
+                    return (
+                      <div 
+                        key={liq.id}
+                        className="border border-[#EFECE6] bg-[#FCFBF9] hover:bg-white rounded-2xl p-4 transition-all shadow-2xs space-y-2.5"
+                      >
+                        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="flex items-center gap-3">
+                            <div className="w-9 h-9 rounded-2xl bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] flex items-center justify-center shrink-0">
+                              <BadgeCheck className="w-5 h-5 text-[#2E8B57]" />
+                            </div>
+                            <div>
+                              <h4 className="text-sm font-bold text-[#1E2923]">Liquidación de Honorarios</h4>
+                              <span className="text-[11px] text-[#6F7D74] font-mono">{liq.fechaRegistro}</span>
+                            </div>
                           </div>
-                          <div>
-                            <h4 className="text-sm font-bold text-[#1E2923]">Liquidación de Honorarios · Viernes</h4>
-                            <span className="text-[11px] text-[#6F7D74] font-mono">{liq.fechaRegistro}</span>
+
+                          <div className="text-left sm:text-right">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-[#EAF5EF] px-2 py-0.5 rounded-md border border-[#BCE1CC]">
+                              Transferido / Pagado
+                            </span>
+                            <span className="block text-base sm:text-lg font-bold font-mono text-[#223D30] mt-0.5">
+                              $ {(liq.importe || 0).toLocaleString('es-AR')}
+                            </span>
                           </div>
                         </div>
 
-                        <div className="text-left sm:text-right">
-                          <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-800 bg-[#EAF5EF] px-2 py-0.5 rounded-md border border-[#BCE1CC]">
-                            Transferido a tu cuenta
-                          </span>
-                          <span className="block text-base sm:text-lg font-bold font-mono text-[#223D30] mt-0.5">
-                            $ {(liq.importe || 0).toLocaleString('es-AR')}
-                          </span>
+                        <div className="pt-2 border-t border-[#F0EBE3] text-xs text-[#5C6B61] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                          <div className="space-y-0.5">
+                            <span className="font-semibold text-[#1E2923] block">
+                              Cuenta de salida: {liq.cuentaSalida}
+                            </span>
+                            <span className="text-[#6F7D74] italic block">
+                              {liq.notaDetalle}
+                            </span>
+                          </div>
+
+                          {tieneComprobante && (
+                            <button
+                              type="button"
+                              onClick={() => setComprobanteViendo({
+                                dataUrl: lData.comprobanteData,
+                                nombre: lData.comprobanteNombre || 'comprobante-liquidacion',
+                                tipo: lData.comprobanteTipo || 'image/jpeg',
+                                fecha: liq.fechaRegistro || '',
+                                importe: liq.importe || 0
+                              })}
+                              className="self-start sm:self-center flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#223D30] hover:bg-[#182C22] text-white rounded-xl text-xs font-bold transition-all cursor-pointer shadow-2xs shrink-0"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>Ver Comprobante</span>
+                            </button>
+                          )}
                         </div>
                       </div>
-
-                      <div className="pt-2 border-t border-[#F0EBE3] text-xs text-[#5C6B61] flex items-center justify-between flex-wrap gap-2">
-                        <span className="font-semibold text-[#1E2923]">
-                          Cuenta de salida: {liq.cuentaSalida}
-                        </span>
-                        <span className="text-[#6F7D74] italic">
-                          {liq.notaDetalle}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
+                    );
+                  })}
                 </div>
               )}
             </div>
@@ -1045,7 +1168,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 <div>
                   <h3 className="text-base font-bold text-[#1E2923]">Sesiones Registradas y Estado de Liquidación</h3>
                   <p className="text-xs text-[#6F7D74]">
-                    Seguimiento detallado de turnos realizados y su cómputo para la liquidación semanal del 60%.
+                    Seguimiento detallado de turnos realizados y su cómputo para la liquidación del 60%.
                   </p>
                 </div>
 
@@ -1139,7 +1262,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
 
       </main>
 
-      {/* MODAL DE GESTIÓN DE TURNO (ATENDER, AUSENCIA, CANCELACIÓN, REPROGRAMACIÓN) */}
+      {/* MODAL DE GESTIÓN DE TURNO */}
       {modalGestionAbierto && sesionAGestionar && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-xs animate-in fade-in duration-150">
           <div className="bg-white border border-[#E8E3DA] rounded-3xl p-6 sm:p-7 max-w-sm w-full shadow-xl space-y-4">
@@ -1199,7 +1322,6 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 />
               </div>
 
-              {/* Si es reprogramar, pedimos nueva fecha y hora */}
               {nuevoEstadoAsistencia === 'Reprogramar' && (
                 <div className="grid grid-cols-2 gap-3 pt-2 border-t border-[#F0EBE3]">
                   <div>
@@ -1246,6 +1368,65 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                   {guardandoGestion ? 'Guardando...' : 'Confirmar Gestión'}
                 </button>
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* MODAL VISOR DE COMPROBANTE (OPTIMIZADO PARA CELULAR) */}
+      {comprobanteViendo && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
+          <div className="bg-white border border-[#E8E3DA] rounded-3xl p-5 max-w-lg w-full shadow-2xl space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex items-center justify-between pb-3 border-b border-[#F0EBE3]">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#1E2923] truncate">
+                  Comprobante de Liquidación
+                </h3>
+                <p className="text-[11px] text-[#6F7D74] font-mono">
+                  $ {comprobanteViendo.importe.toLocaleString('es-AR')} · {comprobanteViendo.fecha}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setComprobanteViendo(null)}
+                className="p-1.5 rounded-lg text-zinc-400 hover:text-zinc-700 hover:bg-[#F7F5F0] cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 overflow-auto bg-[#FAF8F5] rounded-2xl border border-[#E8E3DA] p-2 flex items-center justify-center min-h-[240px]">
+              {comprobanteViendo.tipo === 'application/pdf' ? (
+                <iframe
+                  src={comprobanteViendo.dataUrl}
+                  title={comprobanteViendo.nombre}
+                  className="w-full h-[55vh] rounded-xl bg-white"
+                />
+              ) : (
+                <img
+                  src={comprobanteViendo.dataUrl}
+                  alt={comprobanteViendo.nombre}
+                  className="max-w-full max-h-[60vh] object-contain rounded-xl"
+                />
+              )}
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setComprobanteViendo(null)}
+                className="px-3.5 py-2 text-xs font-semibold text-[#4A554E] hover:text-[#1E2923] cursor-pointer"
+              >
+                Cerrar
+              </button>
+              <a
+                href={comprobanteViendo.dataUrl}
+                download={comprobanteViendo.nombre}
+                className="flex items-center gap-1.5 px-4 py-2 bg-[#223D30] hover:bg-[#182C22] text-white rounded-xl text-xs font-bold shadow-xs"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>Descargar</span>
+              </a>
             </div>
           </div>
         </div>
