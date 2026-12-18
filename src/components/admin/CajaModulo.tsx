@@ -1397,6 +1397,7 @@ export default function CajaModulo() {
                 const tipoServicio = (sesion as any).tipoServicio;
                 const esAlquiler = tipoServicio === 'AlquilerConsultorio';
                 const esIngresoManual = tipoServicio === 'IngresoManual';
+                const asistencia = (sesion as any).estadoAsistencia || 'Pendiente';
                 const yaLiquidada = sesion.liquidada ?? false;
                 const operadorSesion = (sesion as any).operador || 'Recepción CIAP';
                 const fechaToma = sesion.fechaRegistro || '';
@@ -1429,6 +1430,36 @@ export default function CajaModulo() {
                             }`}>
                               {sesion.modalidad}
                             </span>
+                          )}
+
+                          {!esAlquiler && !esIngresoManual && (
+                            <>
+                              {asistencia === 'Atendida' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EAF5EF] text-[#1E5C38] border border-[#BCE1CC]">
+                                  ✓ Atendida
+                                </span>
+                              )}
+                              {asistencia === 'Pendiente' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-amber-50 text-amber-800 border border-amber-200">
+                                  ⏳ Sin confirmar por prof.
+                                </span>
+                              )}
+                              {asistencia === 'No se conectó' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-800 border border-rose-200">
+                                  ✕ Ausente / No se conectó
+                                </span>
+                              )}
+                              {asistencia === 'Suspendida' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-zinc-100 text-zinc-700 border border-zinc-300">
+                                  Suspendida
+                                </span>
+                              )}
+                              {asistencia === 'Reprogramar' && (
+                                <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                                  Reprogramada
+                                </span>
+                              )}
+                            </>
                           )}
 
                           {esCobrado && !esAlquiler && !esIngresoManual && (
