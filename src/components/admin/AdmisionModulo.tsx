@@ -654,10 +654,10 @@ export default function AdmisionModulo() {
                   onChange={(e) => setFrecuencia(e.target.value as FrecuenciaTurno)}
                   className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
                 >
-                  <option value="Semanal">Semanal (4 turnos)</option>
-                  <option value="Quincenal">Quincenal (4 turnos)</option>
-                  <option value="Mensual">Mensual (3 turnos)</option>
-                  <option value="Única vez">Única vez (1 turno)</option>
+                  <option value="Semanal">Semanal</option>
+                  <option value="Quincenal">Quincenal</option>
+                  <option value="Mensual">Mensual</option>
+                  <option value="Única vez">Única vez</option>
                 </select>
               </div>
             </div>
@@ -1141,10 +1141,10 @@ export default function AdmisionModulo() {
                                 onChange={(e) => setNuevaFrecuenciaReasignacion(e.target.value as FrecuenciaTurno)}
                                 className="w-full px-2.5 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] cursor-pointer"
                               >
-                                <option value="Semanal">Semanal (4 turnos)</option>
-                                <option value="Quincenal">Quincenal (4 turnos)</option>
-                                <option value="Mensual">Mensual (3 turnos)</option>
-                                <option value="Única vez">Única vez (1 turno)</option>
+                                <option value="Semanal">Semanal</option>
+                                <option value="Quincenal">Quincenal</option>
+                                <option value="Mensual">Mensual</option>
+                                <option value="Única vez">Única vez</option>
                               </select>
                             </div>
                           </div>
