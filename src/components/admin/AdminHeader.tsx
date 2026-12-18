@@ -535,7 +535,7 @@ export default function AdminHeader({ seccionActiva, setSeccionActiva }: Props) 
                         <span className="text-xs font-bold text-[#1E2923] block group-hover:text-[#223D30]">
                           {r.nombre}
                         </span>
-                        <span className="text-[10px] text-[#6F7D74]">{r.email}</span>
+                        <span className="text-[10px] text-[#6F7D74]">Recepción</span>
                       </div>
                       <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:text-[#1E2923]" />
                     </button>

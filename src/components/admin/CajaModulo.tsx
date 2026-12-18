@@ -2,6 +2,8 @@
 
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
+import { db } from '../../lib/firebase';
+import { collection, getDocs } from 'firebase/firestore';
 import { 
   guardarSesion, 
   obtenerSesiones, 
@@ -107,6 +109,7 @@ export default function CajaModulo() {
   const [gastos, setGastos] = useState<Gasto[]>([]);
   const [pacientes, setPacientes] = useState<Paciente[]>([]);
   const [profesionales, setProfesionales] = useState<Profesional[]>([]);
+  const [recepcionistas, setRecepcionistas] = useState<{ nombre: string; email: string }[]>([]);
   const [busqueda, setBusqueda] = useState('');
   const [filtroProfesional, setFiltroProfesional] = useState('TODOS');
   const [filtroEstado, setFiltroEstado] = useState<'Todos' | 'Pendiente' | 'Cobrado'>('Todos');
@@ -168,29 +171,42 @@ export default function CajaModulo() {
   const [cuentaInmediata, setCuentaInmediata] = useState<CuentaDestino>('Efectivo');
   const [comprobanteInmediato, setComprobanteInmediato] = useState('');
 
-  // Detección automática del operador activo
+  // Detección automática del nombre real del operador activo (sin mostrar email)
   const operadorActual = useMemo(() => {
     const email = user?.email?.toLowerCase().trim() || '';
-    if (email.includes('carolina')) return 'Carolina';
-    if (email.includes('nicolas')) return 'Nicolás';
-    if (email === 'sandell661@gmail.com' || email.includes('sandra')) return 'Sandra (Dirección)';
-    if (email === 'admin@centrociap.com.ar') return 'Administración';
-    if (email.includes('recepcion')) return 'Recepción Central';
-    return email ? email.split('@')[0] : 'Recepción';
-  }, [user]);
+    const encontrado = recepcionistas.find(r => r.email === email && r.nombre.trim());
+    if (encontrado) return encontrado.nombre.trim();
+    if (user?.nombre && String(user.nombre).trim()) return String(user.nombre).trim();
+    if (
+      email === 'sandell661@gmail.com' ||
+      email === 'admin@centrociap.com.ar' ||
+      email.includes('sandra') ||
+      email.includes('direccion')
+    ) {
+      return 'Lic. Sandra';
+    }
+    return 'Recepción CIAP';
+  }, [user, recepcionistas]);
 
   const cargarDatos = async () => {
     try {
-      const [dataSesiones, dataPacientes, dataProfesionales, dataGastos] = await Promise.all([
+      const [dataSesiones, dataPacientes, dataProfesionales, dataGastos, snapRecep] = await Promise.all([
         obtenerSesiones(),
         obtenerPacientes(),
         obtenerProfesionales(),
-        obtenerGastos()
+        obtenerGastos(),
+        getDocs(collection(db, 'recepcionistas'))
       ]);
       setSesiones(dataSesiones.sort((a, b) => (b.fechaIso || '').localeCompare(a.fechaIso || '')));
       setPacientes(dataPacientes);
       setProfesionales(dataProfesionales);
       setGastos(dataGastos);
+      setRecepcionistas(
+        snapRecep.docs.map(d => ({
+          nombre: String(d.data().nombre || ''),
+          email: String(d.data().email || '').toLowerCase().trim()
+        }))
+      );
 
       if (dataPacientes.length > 0 && !pacienteSeleccionadoId) {
         setPacienteSeleccionadoId(dataPacientes[0].id);
@@ -1365,7 +1381,7 @@ export default function CajaModulo() {
                 const esAlquiler = tipoServicio === 'AlquilerConsultorio';
                 const esIngresoManual = tipoServicio === 'IngresoManual';
                 const yaLiquidada = sesion.liquidada ?? false;
-                const operadorSesion = (sesion as any).operador || 'Recepción Central';
+                const operadorSesion = (sesion as any).operador || 'Recepción CIAP';
                 const fechaToma = sesion.fechaRegistro || '';
 
                 return (
