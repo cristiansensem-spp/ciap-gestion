@@ -3,7 +3,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { db } from '../../lib/firebase';
-import { collection, getDocs } from 'firebase/firestore';
+import { collection, getDocs, doc, updateDoc } from 'firebase/firestore';
 import { 
   guardarSesion, 
   obtenerSesiones, 
@@ -118,7 +118,7 @@ export default function CajaModulo() {
   const [recepcionistas, setRecepcionistas] = useState<{ nombre: string; email: string }[]>([]);
   const [busqueda, setBusqueda] = useState('');
   const [filtroProfesional, setFiltroProfesional] = useState('TODOS');
-  const [filtroEstado, setFiltroEstado] = useState<'Todos' | 'Pendiente' | 'Cobrado'>('Todos');
+  const [filtroEstado, setFiltroEstado] = useState<'Todos' | 'Pendiente' | 'Cobrado' | 'AtendidasSinCobrar'>('Todos');
   const [cargando, setCargando] = useState(false);
   const [guardadoExito, setGuardadoExito] = useState(false);
 
@@ -126,8 +126,9 @@ export default function CajaModulo() {
   const [tarjetasColapsadas, setTarjetasColapsadas] = useState<{ [id: string]: boolean }>({});
   const [todasColapsadas, setTodasColapsadas] = useState(false);
 
-  // Cobro manual de sesión pendiente
+  // Cobro manual de sesión pendiente (permite editar/cargar monto sobre la misma sesión)
   const [cobrandoSesionId, setCobrandoSesionId] = useState<string | null>(null);
+  const [montoCobro, setMontoCobro] = useState('');
   const [cuentaCobro, setCuentaCobro] = useState<CuentaDestino>('Santander');
   const [metodoCobro, setMetodoCobro] = useState<MetodoPago>('Transferencia');
   const [comprobanteCobro, setComprobanteCobro] = useState('');
@@ -384,11 +385,30 @@ export default function CajaModulo() {
     }
   };
 
+  const handleAbrirCobroSesion = (sesion: Sesion) => {
+    setCobrandoSesionId(sesion.id);
+    setMontoCobro(sesion.importe && sesion.importe > 0 ? String(sesion.importe) : '');
+    setCuentaCobro(sesion.cuentaDestino || 'Santander');
+    setMetodoCobro(sesion.metodoPago || 'Transferencia');
+    setComprobanteCobro(sesion.numeroComprobante || '');
+  };
+
   const handleConfirmarCobro = async (sesionId: string) => {
+    const montoNumerico = Number(montoCobro);
+    if (!montoCobro || isNaN(montoNumerico) || montoNumerico <= 0) {
+      alert('Ingresá el monto cobrado (mayor a $0) para asentar el pago.');
+      return;
+    }
+
     setProcesandoCobro(true);
     try {
       await cobrarSesion(sesionId, cuentaCobro, metodoCobro, comprobanteCobro);
+      await updateDoc(doc(db, 'sesiones', sesionId), {
+        importe: montoNumerico,
+        operador: operadorActual
+      });
       setCobrandoSesionId(null);
+      setMontoCobro('');
       setComprobanteCobro('');
       await cargarDatos();
     } catch (error) {
@@ -466,7 +486,12 @@ export default function CajaModulo() {
       if (!coincideId && !coincideNombre) return false;
     }
 
-    if (filtroEstado !== 'Todos' && s.estadoPago !== filtroEstado) return false;
+    if (filtroEstado === 'Pendiente' && s.estadoPago !== 'Pendiente') return false;
+    if (filtroEstado === 'Cobrado' && s.estadoPago !== 'Cobrado') return false;
+    if (filtroEstado === 'AtendidasSinCobrar') {
+      const asistencia = (s as any).estadoAsistencia || 'Pendiente';
+      if (!(s.estadoPago === 'Pendiente' && asistencia === 'Atendida')) return false;
+    }
 
     const coincideTexto = `${s.pacienteNombre} ${s.profesionalNombre} ${s.numeroComprobante || ''} ${(s as any).operador || ''}`
       .toLowerCase()
@@ -522,6 +547,12 @@ export default function CajaModulo() {
     return sesionesParaMetricas
       .filter(s => s.estadoPago === 'Pendiente')
       .reduce((acc, curr) => acc + (curr.importe || 0), 0);
+  }, [sesionesParaMetricas]);
+
+  const cantidadAtendidasSinCobrar = useMemo(() => {
+    return sesionesParaMetricas.filter(
+      s => s.estadoPago === 'Pendiente' && ((s as any).estadoAsistencia || 'Pendiente') === 'Atendida'
+    ).length;
   }, [sesionesParaMetricas]);
 
   const calcularPorCuenta = (cuenta: CuentaDestino) => {
@@ -1322,11 +1353,11 @@ export default function CajaModulo() {
                 ))}
               </select>
 
-              <div className="flex items-center bg-[#FAF8F5] border border-[#DDD6CC] p-1 rounded-xl text-[11px] font-semibold">
+              <div className="flex items-center bg-[#FAF8F5] border border-[#DDD6CC] p-1 rounded-xl text-[11px] font-semibold flex-wrap gap-0.5">
                 <button
                   type="button"
                   onClick={() => setFiltroEstado('Todos')}
-                  className={`px-2 py-1 rounded-lg transition-all ${
+                  className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
                     filtroEstado === 'Todos' ? 'bg-[#223D30] text-white shadow-2xs' : 'text-[#6F7D74]'
                   }`}
                 >
@@ -1335,7 +1366,7 @@ export default function CajaModulo() {
                 <button
                   type="button"
                   onClick={() => setFiltroEstado('Pendiente')}
-                  className={`px-2 py-1 rounded-lg transition-all ${
+                  className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
                     filtroEstado === 'Pendiente' ? 'bg-amber-700 text-white shadow-2xs' : 'text-[#6F7D74]'
                   }`}
                 >
@@ -1343,8 +1374,26 @@ export default function CajaModulo() {
                 </button>
                 <button
                   type="button"
+                  onClick={() => setFiltroEstado('AtendidasSinCobrar')}
+                  className={`px-2 py-1 rounded-lg transition-all cursor-pointer flex items-center gap-1 ${
+                    filtroEstado === 'AtendidasSinCobrar'
+                      ? 'bg-[#A8532F] text-white shadow-2xs'
+                      : 'text-[#A8532F] hover:bg-[#FAF0E6]'
+                  }`}
+                >
+                  <span>Atendidas sin cobrar</span>
+                  {cantidadAtendidasSinCobrar > 0 && (
+                    <span className={`px-1.5 py-0.2 rounded-full text-[9px] font-mono font-bold ${
+                      filtroEstado === 'AtendidasSinCobrar' ? 'bg-white text-[#A8532F]' : 'bg-[#FAF0E6] text-[#A8532F]'
+                    }`}>
+                      {cantidadAtendidasSinCobrar}
+                    </span>
+                  )}
+                </button>
+                <button
+                  type="button"
                   onClick={() => setFiltroEstado('Cobrado')}
-                  className={`px-2 py-1 rounded-lg transition-all ${
+                  className={`px-2 py-1 rounded-lg transition-all cursor-pointer ${
                     filtroEstado === 'Cobrado' ? 'bg-emerald-800 text-white shadow-2xs' : 'text-[#6F7D74]'
                   }`}
                 >
@@ -1571,14 +1620,20 @@ export default function CajaModulo() {
                         ) : (
                           <div>
                             {!estaCobrando ? (
-                              <div className="flex items-center justify-between">
-                                <span className="text-xs text-amber-800 font-medium flex items-center gap-1">
-                                  <AlertCircle className="w-3.5 h-3.5 text-amber-600" />
-                                  Pendiente de ingreso a cuentas del estudio
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className={`text-xs font-medium flex items-center gap-1 ${
+                                  asistencia === 'Atendida' ? 'text-[#A8532F] font-semibold' : 'text-amber-800'
+                                }`}>
+                                  <AlertCircle className={`w-3.5 h-3.5 ${
+                                    asistencia === 'Atendida' ? 'text-[#A8532F]' : 'text-amber-600'
+                                  }`} />
+                                  {asistencia === 'Atendida'
+                                    ? 'Atendida por el profesional — reclamar o asentar cobro en este turno'
+                                    : 'Pendiente de ingreso a cuentas del estudio'}
                                 </span>
                                 <button
                                   type="button"
-                                  onClick={() => setCobrandoSesionId(sesion.id)}
+                                  onClick={() => handleAbrirCobroSesion(sesion)}
                                   className="px-3 py-1 bg-[#223D30] hover:bg-[#182C22] text-white text-xs font-bold rounded-xl transition-all cursor-pointer shadow-2xs"
                                 >
                                   Asentar Cobro
@@ -1587,10 +1642,25 @@ export default function CajaModulo() {
                             ) : (
                               <div className="bg-[#FAF8F5] border border-[#DDD6CC] p-3 rounded-xl space-y-2.5">
                                 <span className="text-xs font-bold text-[#1E2923] block">
-                                  Asentar Pago
+                                  Asentar Pago sobre este Turno
                                 </span>
 
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                  <div>
+                                    <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-1">
+                                      Monto cobrado ($)
+                                    </label>
+                                    <input
+                                      type="number"
+                                      min="1"
+                                      required
+                                      value={montoCobro}
+                                      onChange={(e) => setMontoCobro(e.target.value)}
+                                      placeholder="Ej: 50000"
+                                      className="w-full px-2 py-1 bg-white border border-[#DDD6CC] rounded-lg text-xs font-mono font-bold text-[#1E2923]"
+                                    />
+                                  </div>
+
                                   <div>
                                     <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-1">
                                       Cuenta donde ingresó
