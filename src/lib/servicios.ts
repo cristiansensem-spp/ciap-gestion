@@ -220,6 +220,7 @@ export const guardarSesion = async (
     creadoEn: serverTimestamp()
   };
 
+  if (sesion.estadoAsistencia) datosLimpios.estadoAsistencia = sesion.estadoAsistencia;
   if (sesion.operador) datosLimpios.operador = sesion.operador;
   if (sesion.etapaCobro) datosLimpios.etapaCobro = sesion.etapaCobro;
   if (sesion.cuentaDestino) datosLimpios.cuentaDestino = sesion.cuentaDestino;

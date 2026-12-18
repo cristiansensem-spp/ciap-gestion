@@ -137,9 +137,10 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   // NUEVO FILTRO PARA EL SELECTOR: Ocultar pacientes que ya tienen un turno "Pendiente" de atención
   const pacientesParaAgendar = useMemo(() => {
     return misPacientes.filter(paciente => {
-      const tieneTurnoPendiente = misSesiones.some(
-        sesion => sesion.pacienteId === paciente.id && (sesion as any).estadoAsistencia === 'Pendiente'
-      );
+      const tieneTurnoPendiente = misSesiones.some(sesion => {
+        const asis = (sesion as any).estadoAsistencia;
+        return sesion.pacienteId === paciente.id && (asis === 'Pendiente' || !asis);
+      });
       return !tieneTurnoPendiente; // Si tiene pendiente, no lo mostramos en la lista para no duplicar agendamiento
     });
   }, [misPacientes, misSesiones]);
@@ -169,6 +170,15 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
   const handleSubmitAgendar = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!pacienteSeleccionadoId) return;
+
+    const yaTienePendiente = misSesiones.some(sesion => {
+      const asis = (sesion as any).estadoAsistencia;
+      return sesion.pacienteId === pacienteSeleccionadoId && (asis === 'Pendiente' || !asis);
+    });
+    if (yaTienePendiente) {
+      alert('Este paciente ya tiene un turno pendiente en la agenda.');
+      return;
+    }
 
     setGuardandoSesion(true);
     try {
@@ -410,7 +420,7 @@ export default function ProfesionalDashboard({ onVolverAdmin }: Props) {
                 }`}
               >
                 <Users className="w-3.5 h-3.5" />
-                <span>Pacientes ({misPacientes.length})</span>
+                <span>Pacientes ({pacientesFiltrados.length})</span>
               </button>
 
               <button
