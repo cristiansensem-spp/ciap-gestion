@@ -38,8 +38,17 @@ import {
   DoorOpen,
   User,
   Upload,
-  Paperclip
+  Paperclip,
+  ArrowDownToLine
 } from 'lucide-react';
+
+const CATEGORIAS_INGRESO_DEFAULT = [
+  'Reintegro de Caja',
+  'Aporte Dirección / Sandra',
+  'Reposición Fondo Fijo',
+  'Ajuste de Caja',
+  'Otro Ingreso'
+];
 
 // Comprime imágenes a JPEG ligero para guardarlas directo en Firestore sin superar el límite de 1MB
 const procesarComprobanteArchivo = (file: File): Promise<{ dataUrl: string; nombre: string; tipo: string }> => {
@@ -140,11 +149,15 @@ export default function CajaModulo() {
 
   const [mesSeleccionado, setMesSeleccionado] = useState<string>(mesActualKey);
 
-  // Tipo de ingreso: Sesión con Paciente vs Alquiler de Consultorio (Profesional)
-  const [tipoRegistro, setTipoRegistro] = useState<'Sesion' | 'AlquilerConsultorio'>('Sesion');
+  // Tipo de ingreso: Sesión con Paciente vs Alquiler de Consultorio vs Ingreso / Reintegro Manual
+  const [tipoRegistro, setTipoRegistro] = useState<'Sesion' | 'AlquilerConsultorio' | 'IngresoManual'>('Sesion');
   const [detalleAlquiler, setDetalleAlquiler] = useState('Alquiler de Consultorio (1 módulo)');
 
-  // Formulario Asentar Sesión / Alquiler
+  // Campos para Ingreso / Reintegro Manual
+  const [categoriaIngreso, setCategoriaIngreso] = useState('Reintegro de Caja');
+  const [detalleIngresoManual, setDetalleIngresoManual] = useState('');
+
+  // Formulario Asentar Sesión / Alquiler / Ingreso Manual
   const [pacienteSeleccionadoId, setPacienteSeleccionadoId] = useState('');
   const [profesionalId, setProfesionalId] = useState('');
   const [modalidad, setModalidad] = useState<Modalidad>('Presencial');
@@ -152,7 +165,7 @@ export default function CajaModulo() {
   const [horaTurno, setHoraTurno] = useState('16:00');
   const [importe, setImporte] = useState('18000');
   const [cobrarInmediato, setCobrarInmediato] = useState(false);
-  const [cuentaInmediata, setCuentaInmediata] = useState<CuentaDestino>('Santander');
+  const [cuentaInmediata, setCuentaInmediata] = useState<CuentaDestino>('Efectivo');
   const [comprobanteInmediato, setComprobanteInmediato] = useState('');
 
   // Detección automática del operador activo
@@ -206,6 +219,18 @@ export default function CajaModulo() {
     return () => document.removeEventListener('mousedown', handleClickAfuera);
   }, []);
 
+  // Lista dinámica de categorías de Ingreso / Reintegro (predeterminadas + las guardadas en Firebase)
+  const categoriasIngresoDisponibles = useMemo(() => {
+    const setCats = new Set<string>(CATEGORIAS_INGRESO_DEFAULT);
+    sesiones.forEach((s) => {
+      if ((s as any).tipoServicio === 'IngresoManual' && s.pacienteNombre) {
+        const parteCategoria = s.pacienteNombre.split(' · ')[0]?.trim();
+        if (parteCategoria) setCats.add(parteCategoria);
+      }
+    });
+    return Array.from(setCats);
+  }, [sesiones]);
+
   const handleSeleccionarPaciente = (p: Paciente) => {
     setPacienteSeleccionadoId(p.id);
     const idProf = p.profesionalId || (profesionales[0]?.id ?? '');
@@ -250,44 +275,69 @@ export default function CajaModulo() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!importe || isNaN(Number(importe))) return;
+    if (!importe || isNaN(Number(importe)) || Number(importe) <= 0) return;
 
     const esAlquiler = tipoRegistro === 'AlquilerConsultorio';
+    const esIngresoManual = tipoRegistro === 'IngresoManual';
+
+    if (esIngresoManual && !detalleIngresoManual.trim()) {
+      alert('Ingresá el motivo o detalle de qué sucedió para que quede registrado.');
+      return;
+    }
+
     const pacienteObj = pacientes.find(p => p.id === pacienteSeleccionadoId);
     const profObj = profesionales.find(p => p.id === profesionalId) || profesionales[0];
 
-    const nombreProf = profObj ? profObj.nombre : 'Profesional CIAP';
-    const nombreConcepto = esAlquiler
+    const nombreProf = esIngresoManual
+      ? 'Caja General CIAP'
+      : (profObj ? profObj.nombre : 'Profesional CIAP');
+
+    const nombreConcepto = esIngresoManual
+      ? `${categoriaIngreso.trim() || 'Ingreso Manual'} · ${detalleIngresoManual.trim()}`
+      : esAlquiler
       ? `${detalleAlquiler.trim() || 'Alquiler de Consultorio'} · ${nombreProf}`
       : (pacienteObj ? `${pacienteObj.nombre} ${pacienteObj.apellido}` : 'Paciente General');
 
     setCargando(true);
     try {
+      const entraCobrado = esIngresoManual ? true : cobrarInmediato;
+
       const nuevaSesion: any = {
-        pacienteId: esAlquiler ? 'alquiler-consultorio' : (pacienteSeleccionadoId || 'sin-id'),
+        pacienteId: esIngresoManual
+          ? 'ingreso-manual'
+          : esAlquiler
+          ? 'alquiler-consultorio'
+          : (pacienteSeleccionadoId || 'sin-id'),
         pacienteNombre: nombreConcepto,
-        profesionalId: profObj ? profObj.id : profesionalId,
+        profesionalId: esIngresoManual
+          ? 'caja-ciap'
+          : (profObj ? profObj.id : profesionalId),
         profesionalNombre: nombreProf,
         fecha: fechaTurno,
         hora: horaTurno,
-        modalidad: esAlquiler ? 'Presencial' : modalidad,
+        modalidad: (esAlquiler || esIngresoManual) ? 'Presencial' : modalidad,
         importe: Number(importe),
-        estadoPago: cobrarInmediato ? 'Cobrado' : 'Pendiente',
-        tipoServicio: esAlquiler ? 'AlquilerConsultorio' : 'Sesion',
-        liquidada: esAlquiler ? true : false,
+        estadoPago: entraCobrado ? 'Cobrado' : 'Pendiente',
+        tipoServicio: esIngresoManual
+          ? 'IngresoManual'
+          : esAlquiler
+          ? 'AlquilerConsultorio'
+          : 'Sesion',
+        liquidada: (esAlquiler || esIngresoManual) ? true : false,
         operador: operadorActual
       };
 
-      if (cobrarInmediato) {
+      if (entraCobrado) {
         nuevaSesion.cuentaDestino = cuentaInmediata;
-        nuevaSesion.metodoPago = 'Transferencia';
-        nuevaSesion.numeroComprobante = comprobanteInmediato.trim() || 'Cobro inmediato';
+        nuevaSesion.metodoPago = cuentaInmediata === 'Efectivo' ? 'Efectivo' : 'Transferencia';
+        nuevaSesion.numeroComprobante = comprobanteInmediato.trim() || (esIngresoManual ? detalleIngresoManual.trim() : 'Cobro inmediato');
         nuevaSesion.fechaCobro = new Date().toISOString();
       }
 
       await guardarSesion(nuevaSesion);
 
       setComprobanteInmediato('');
+      setDetalleIngresoManual('');
       setCobrarInmediato(false);
       setGuardadoExito(true);
       setTimeout(() => setGuardadoExito(false), 3000);
@@ -317,7 +367,8 @@ export default function CajaModulo() {
   };
 
   const handleEliminarSesion = async (sesion: Sesion) => {
-    const avisoLiquidada = sesion.liquidada && (sesion as any).tipoServicio !== 'AlquilerConsultorio'
+    const tipo = (sesion as any).tipoServicio;
+    const avisoLiquidada = sesion.liquidada && tipo !== 'AlquilerConsultorio' && tipo !== 'IngresoManual'
       ? '\n\n⚠️ ATENCIÓN: Esta sesión ya figura como LIQUIDADA. Si la eliminás acá, recordá revisar Gastos Operativos si ya se transfirió el honorario.'
       : '';
 
@@ -461,8 +512,9 @@ export default function CajaModulo() {
     if (!profesionalFiltroObj) return [];
     return sesiones.filter(s => {
       const esDelProf = s.profesionalId === profesionalFiltroObj.id || s.profesionalNombre === profesionalFiltroObj.nombre;
-      const esAlquiler = (s as any).tipoServicio === 'AlquilerConsultorio';
-      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !esAlquiler;
+      const tipo = (s as any).tipoServicio;
+      const excluido = tipo === 'AlquilerConsultorio' || tipo === 'IngresoManual';
+      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !excluido;
     });
   }, [sesiones, profesionalFiltroObj]);
 
@@ -475,8 +527,9 @@ export default function CajaModulo() {
     if (!profesionalALiquidar) return [];
     return sesiones.filter(s => {
       const esDelProf = s.profesionalId === profesionalALiquidar.id || s.profesionalNombre === profesionalALiquidar.nombre;
-      const esAlquiler = (s as any).tipoServicio === 'AlquilerConsultorio';
-      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !esAlquiler;
+      const tipo = (s as any).tipoServicio;
+      const excluido = tipo === 'AlquilerConsultorio' || tipo === 'IngresoManual';
+      return esDelProf && s.estadoPago === 'Cobrado' && !s.liquidada && !excluido;
     });
   }, [sesiones, profesionalALiquidar]);
 
@@ -772,17 +825,25 @@ export default function CajaModulo() {
           
           <div className="flex items-center justify-between pb-4 border-b border-[#F0EBE3]">
             <div className="flex items-center gap-3">
-              <div className="w-9 h-9 rounded-2xl bg-[#A8532F] text-white flex items-center justify-center shrink-0 shadow-xs">
-                <CreditCard className="w-4 h-4" />
+              <div className={`w-9 h-9 rounded-2xl text-white flex items-center justify-center shrink-0 shadow-xs ${
+                tipoRegistro === 'IngresoManual' ? 'bg-sky-700' : 'bg-[#A8532F]'
+              }`}>
+                {tipoRegistro === 'IngresoManual' ? <ArrowDownToLine className="w-4 h-4" /> : <CreditCard className="w-4 h-4" />}
               </div>
               <div>
                 <h3 className="text-sm font-bold text-[#1E2923]">
-                  {tipoRegistro === 'Sesion' ? 'Asentar Sesión' : 'Alquiler de Consultorio'}
+                  {tipoRegistro === 'Sesion'
+                    ? 'Asentar Sesión'
+                    : tipoRegistro === 'AlquilerConsultorio'
+                    ? 'Alquiler de Consultorio'
+                    : 'Ingreso / Reintegro de Caja'}
                 </h3>
                 <p className="text-[11px] text-[#6F7D74]">
-                  {tipoRegistro === 'Sesion' 
-                    ? 'Conexión directa paciente-psicólogo' 
-                    : 'Ingreso directo a CIAP por uso de sala'}
+                  {tipoRegistro === 'Sesion'
+                    ? 'Conexión directa paciente-psicólogo'
+                    : tipoRegistro === 'AlquilerConsultorio'
+                    ? 'Ingreso directo a CIAP por uso de sala'
+                    : 'Reposiciones, reintegros o aportes externos'}
                 </p>
               </div>
             </div>
@@ -797,31 +858,45 @@ export default function CajaModulo() {
             </button>
           </div>
 
-          <div className="grid grid-cols-2 gap-1.5 bg-[#FAF8F5] p-1 rounded-2xl border border-[#DDD6CC]">
+          {/* SELECTOR DE TIPO DE INGRESO (3 PESTAÑAS) */}
+          <div className="grid grid-cols-3 gap-1 bg-[#FAF8F5] p-1 rounded-2xl border border-[#DDD6CC]">
             <button
               type="button"
               onClick={() => setTipoRegistro('Sesion')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
                 tipoRegistro === 'Sesion'
                   ? 'bg-[#223D30] text-white shadow-2xs'
                   : 'text-[#6F7D74] hover:text-[#1E2923]'
               }`}
             >
-              <User className="w-3.5 h-3.5" />
-              <span>Sesión de Paciente</span>
+              <User className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Sesión</span>
             </button>
 
             <button
               type="button"
               onClick={() => setTipoRegistro('AlquilerConsultorio')}
-              className={`flex items-center justify-center gap-1.5 py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+              className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
                 tipoRegistro === 'AlquilerConsultorio'
                   ? 'bg-[#A8532F] text-white shadow-2xs'
                   : 'text-[#6F7D74] hover:text-[#1E2923]'
               }`}
             >
-              <DoorOpen className="w-3.5 h-3.5" />
-              <span>Alquiler Consultorio</span>
+              <DoorOpen className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Alquiler</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setTipoRegistro('IngresoManual')}
+              className={`flex items-center justify-center gap-1 py-2 px-1.5 rounded-xl text-[10px] sm:text-[11px] font-bold transition-all cursor-pointer ${
+                tipoRegistro === 'IngresoManual'
+                  ? 'bg-sky-700 text-white shadow-2xs'
+                  : 'text-[#6F7D74] hover:text-[#1E2923]'
+              }`}
+            >
+              <ArrowDownToLine className="w-3.5 h-3.5 shrink-0" />
+              <span className="truncate">Ingreso</span>
             </button>
           </div>
 
@@ -854,16 +929,18 @@ export default function CajaModulo() {
             <div className="p-3 bg-[#EAF5EF] border border-[#BCE1CC] text-[#1E5C38] rounded-2xl text-xs font-semibold flex items-center gap-2">
               <CheckCircle2 className="w-4 h-4 shrink-0 text-[#2E8B57]" />
               <span>
-                {tipoRegistro === 'Sesion' 
-                  ? '¡Sesión registrada en el sistema!' 
-                  : '¡Alquiler de consultorio registrado en caja!'}
+                {tipoRegistro === 'Sesion'
+                  ? '¡Sesión registrada en el sistema!'
+                  : tipoRegistro === 'AlquilerConsultorio'
+                  ? '¡Alquiler de consultorio registrado en caja!'
+                  : '¡Ingreso / reintegro sumado a la caja!'}
               </span>
             </div>
           )}
 
           <form onSubmit={handleSubmit} className="space-y-3.5">
             
-            {tipoRegistro === 'Sesion' ? (
+            {tipoRegistro === 'Sesion' && (
               <div className="relative" ref={dropdownRef}>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
                   Paciente de Admisión
@@ -946,7 +1023,9 @@ export default function CajaModulo() {
                   </div>
                 )}
               </div>
-            ) : (
+            )}
+
+            {tipoRegistro === 'AlquilerConsultorio' && (
               <div>
                 <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
                   Concepto / Franja de Alquiler
@@ -965,40 +1044,83 @@ export default function CajaModulo() {
               </div>
             )}
 
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className={tipoRegistro === 'AlquilerConsultorio' ? 'sm:col-span-2' : ''}>
-                <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                  {tipoRegistro === 'Sesion' ? 'Profesional' : 'Profesional que Alquila'}
-                </label>
-                <select
-                  value={profesionalId}
-                  onChange={(e) => setProfesionalId(e.target.value)}
-                  className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
-                >
-                  {profesionales.map((p) => (
-                    <option key={p.id} value={p.id}>
-                      {p.nombre}
-                    </option>
-                  ))}
-                </select>
-              </div>
-
-              {tipoRegistro === 'Sesion' && (
+            {tipoRegistro === 'IngresoManual' && (
+              <div className="space-y-3">
                 <div>
                   <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
-                    Modalidad de la Sesión
+                    Categoría (elegí o escribí una nueva)
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    list="categorias-ingreso-ciap"
+                    value={categoriaIngreso}
+                    onChange={(e) => setCategoriaIngreso(e.target.value)}
+                    placeholder="Ej: Reintegro de Caja, Aporte Sandra..."
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-sky-700 focus:bg-white"
+                  />
+                  <datalist id="categorias-ingreso-ciap">
+                    {categoriasIngresoDisponibles.map((cat) => (
+                      <option key={cat} value={cat} />
+                    ))}
+                  </datalist>
+                  <span className="text-[10px] text-sky-700 font-semibold block mt-1">
+                    Si escribís una categoría nueva, se guarda automáticamente para próximas veces.
+                  </span>
+                </div>
+
+                <div>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                    ¿Qué sucedió? (Detalle obligatorio)
+                  </label>
+                  <textarea
+                    required
+                    rows={2}
+                    value={detalleIngresoManual}
+                    onChange={(e) => setDetalleIngresoManual(e.target.value)}
+                    placeholder="Ej: Se reintegran $30.000 retirados el lunes / Sandra aporta diferencia para completar alquiler..."
+                    className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-medium text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-sky-700 focus:bg-white resize-none"
+                  />
+                </div>
+              </div>
+            )}
+
+            {tipoRegistro !== 'IngresoManual' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className={tipoRegistro === 'AlquilerConsultorio' ? 'sm:col-span-2' : ''}>
+                  <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                    {tipoRegistro === 'Sesion' ? 'Profesional' : 'Profesional que Alquila'}
                   </label>
                   <select
-                    value={modalidad}
-                    onChange={(e) => setModalidad(e.target.value as Modalidad)}
+                    value={profesionalId}
+                    onChange={(e) => setProfesionalId(e.target.value)}
                     className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
                   >
-                    <option value="Presencial">Presencial (Sede CIAP)</option>
-                    <option value="Virtual">Virtual (Online)</option>
+                    {profesionales.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.nombre}
+                      </option>
+                    ))}
                   </select>
                 </div>
-              )}
-            </div>
+
+                {tipoRegistro === 'Sesion' && (
+                  <div>
+                    <label className="block text-[11px] font-bold uppercase tracking-wider text-[#3C4A42] mb-1">
+                      Modalidad de la Sesión
+                    </label>
+                    <select
+                      value={modalidad}
+                      onChange={(e) => setModalidad(e.target.value as Modalidad)}
+                      className="w-full px-3 py-2 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-semibold text-[#1E2923] focus:outline-none focus:ring-2 focus:ring-[#223D30] focus:bg-white cursor-pointer"
+                    >
+                      <option value="Presencial">Presencial (Sede CIAP)</option>
+                      <option value="Virtual">Virtual (Online)</option>
+                    </select>
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="grid grid-cols-3 gap-2">
               <div>
@@ -1034,9 +1156,10 @@ export default function CajaModulo() {
                 <input
                   type="number"
                   required
+                  min="1"
                   value={importe}
                   onChange={(e) => setImporte(e.target.value)}
-                  placeholder="18000"
+                  placeholder="30000"
                   className="w-full px-2 py-1.5 bg-[#FAF8F5] border border-[#DDD6CC] rounded-xl text-xs font-mono font-bold"
                 />
               </div>
@@ -1051,21 +1174,27 @@ export default function CajaModulo() {
             </div>
 
             <div className="pt-2 border-t border-[#F0EBE3]">
-              <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-[#1E2923]">
-                <input
-                  type="checkbox"
-                  checked={cobrarInmediato}
-                  onChange={(e) => setCobrarInmediato(e.target.checked)}
-                  className="w-4 h-4 rounded text-[#223D30] focus:ring-0 cursor-pointer"
-                />
-                <span>
-                  {tipoRegistro === 'Sesion' 
-                    ? '¿Ya se encuentra cobrada esta sesión?' 
-                    : '¿Ya abonó el alquiler del consultorio?'}
+              {tipoRegistro !== 'IngresoManual' ? (
+                <label className="flex items-center gap-2 cursor-pointer text-xs font-bold text-[#1E2923]">
+                  <input
+                    type="checkbox"
+                    checked={cobrarInmediato}
+                    onChange={(e) => setCobrarInmediato(e.target.checked)}
+                    className="w-4 h-4 rounded text-[#223D30] focus:ring-0 cursor-pointer"
+                  />
+                  <span>
+                    {tipoRegistro === 'Sesion' 
+                      ? '¿Ya se encuentra cobrada esta sesión?' 
+                      : '¿Ya abonó el alquiler del consultorio?'}
+                  </span>
+                </label>
+              ) : (
+                <span className="text-xs font-bold text-sky-800 block">
+                  Este monto se suma de inmediato a la cuenta seleccionada:
                 </span>
-              </label>
+              )}
 
-              {cobrarInmediato && (
+              {(cobrarInmediato || tipoRegistro === 'IngresoManual') && (
                 <div className="mt-3 p-3 bg-[#FAF8F5] rounded-xl border border-[#DDD6CC] space-y-2">
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-1">
@@ -1076,22 +1205,22 @@ export default function CajaModulo() {
                       onChange={(e) => setCuentaInmediata(e.target.value as CuentaDestino)}
                       className="w-full px-2 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs font-semibold cursor-pointer"
                     >
+                      <option value="Efectivo">Efectivo (Recepción / Caja)</option>
                       <option value="Santander">Banco Santander</option>
                       <option value="Banco Ciudad">Banco Ciudad</option>
                       <option value="Mercado Pago">Mercado Pago</option>
-                      <option value="Efectivo">Efectivo (Recepción)</option>
                     </select>
                   </div>
 
                   <div>
                     <label className="block text-[10px] font-bold uppercase text-[#6F7D74] mb-1">
-                      N° de Comprobante / Referencia
+                      N° de Comprobante / Referencia (Opcional)
                     </label>
                     <input
                       type="text"
                       value={comprobanteInmediato}
                       onChange={(e) => setComprobanteInmediato(e.target.value)}
-                      placeholder="Ej: Transf. 984512 o Recibo N° 12"
+                      placeholder="Ej: Transf. 984512 o Efectivo en mano"
                       className="w-full px-2 py-1.5 bg-white border border-[#DDD6CC] rounded-xl text-xs"
                     />
                   </div>
@@ -1102,11 +1231,19 @@ export default function CajaModulo() {
             <button
               type="submit"
               disabled={cargando}
-              className="w-full mt-2 py-3 bg-[#A8532F] hover:bg-[#914524] text-white rounded-xl text-xs font-bold tracking-wide transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer"
+              className={`w-full mt-2 py-3 text-white rounded-xl text-xs font-bold tracking-wide transition-all shadow-md hover:shadow-lg disabled:opacity-50 cursor-pointer ${
+                tipoRegistro === 'IngresoManual'
+                  ? 'bg-sky-700 hover:bg-sky-800'
+                  : 'bg-[#A8532F] hover:bg-[#914524]'
+              }`}
             >
               {cargando 
                 ? 'Guardando en la nube...' 
-                : (tipoRegistro === 'Sesion' ? 'Registrar Sesión' : 'Registrar Alquiler de Consultorio')}
+                : tipoRegistro === 'Sesion'
+                ? 'Registrar Sesión'
+                : tipoRegistro === 'AlquilerConsultorio'
+                ? 'Registrar Alquiler de Consultorio'
+                : 'Registrar Ingreso / Reintegro'}
             </button>
           </form>
         </div>
@@ -1224,7 +1361,9 @@ export default function CajaModulo() {
                 const estaColapsada = tarjetasColapsadas[sesion.id] ?? false;
                 const estaCobrando = cobrandoSesionId === sesion.id;
                 const esCobrado = sesion.estadoPago === 'Cobrado';
-                const esAlquiler = (sesion as any).tipoServicio === 'AlquilerConsultorio';
+                const tipoServicio = (sesion as any).tipoServicio;
+                const esAlquiler = tipoServicio === 'AlquilerConsultorio';
+                const esIngresoManual = tipoServicio === 'IngresoManual';
                 const yaLiquidada = sesion.liquidada ?? false;
                 const operadorSesion = (sesion as any).operador || 'Recepción Central';
                 const fechaToma = sesion.fechaRegistro || '';
@@ -1241,7 +1380,11 @@ export default function CajaModulo() {
                             {sesion.pacienteNombre}
                           </h4>
 
-                          {esAlquiler ? (
+                          {esIngresoManual ? (
+                            <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-sky-50 text-sky-800 border border-sky-200">
+                              Ingreso / Reintegro (Caja)
+                            </span>
+                          ) : esAlquiler ? (
                             <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#FAF0E6] text-[#A8532F] border border-[#F0D5C3]">
                               Alquiler Consultorio (100% CIAP)
                             </span>
@@ -1255,7 +1398,7 @@ export default function CajaModulo() {
                             </span>
                           )}
 
-                          {esCobrado && !esAlquiler && (
+                          {esCobrado && !esAlquiler && !esIngresoManual && (
                             yaLiquidada ? (
                               <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-[#EAF5EF] text-[#1E5C38] border border-[#BCE1CC] flex items-center gap-1">
                                 <BadgeCheck className="w-3 h-3 text-[#2E8B57]" />
@@ -1270,7 +1413,10 @@ export default function CajaModulo() {
                         </div>
 
                         <div className="flex items-center gap-2 mt-1 text-[11px] text-[#6F7D74] font-mono flex-wrap">
-                          <span>Psic: <strong className="text-[#1E2923] font-sans">{sesion.profesionalNombre}</strong></span>
+                          <span>
+                            {esIngresoManual ? 'Destino:' : 'Psic:'}{' '}
+                            <strong className="text-[#1E2923] font-sans">{sesion.profesionalNombre}</strong>
+                          </span>
                           <span>•</span>
                           <span className="flex items-center gap-1 text-[#223D30]">
                             <Calendar className="w-3 h-3 text-[#A8532F]" />
@@ -1299,7 +1445,7 @@ export default function CajaModulo() {
                               ? 'bg-[#EAF5EF] text-[#1E5C38] border border-[#BCE1CC]'
                               : 'bg-amber-50 text-amber-800 border border-amber-200'
                           }`}>
-                            {sesion.estadoPago}
+                            {esIngresoManual ? 'Ingresado' : sesion.estadoPago}
                           </span>
                           <span className="block text-sm sm:text-base font-bold font-mono text-[#1E2923] mt-0.5">
                             $ {(sesion.importe || 0).toLocaleString('es-AR')}
@@ -1339,11 +1485,11 @@ export default function CajaModulo() {
                                 {sesion.cuentaDestino}
                               </span>
                               <span>•</span>
-                              <span>Comp: <strong className="font-mono text-[#1E2923]">{sesion.numeroComprobante || 'S/N'}</strong></span>
+                              <span>Comp / Detalle: <strong className="font-mono text-[#1E2923]">{sesion.numeroComprobante || 'S/N'}</strong></span>
                             </div>
 
                             <div className="flex items-center gap-2.5">
-                              {!esAlquiler && !yaLiquidada && (
+                              {!esAlquiler && !esIngresoManual && !yaLiquidada && (
                                 <button
                                   type="button"
                                   onClick={() => handleAbrirModalSesionUnica(sesion)}
