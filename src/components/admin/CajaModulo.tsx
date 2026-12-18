@@ -52,6 +52,12 @@ const CATEGORIAS_INGRESO_DEFAULT = [
   'Otro Ingreso'
 ];
 
+const extraerHoraDeTexto = (texto?: string): string => {
+  if (!texto) return '';
+  const match = texto.match(/(\d{1,2}:\d{2})/);
+  return match ? match[1].padStart(5, '0') : '';
+};
+
 // Comprime imágenes a JPEG ligero para guardarlas directo en Firestore sin superar el límite de 1MB
 const procesarComprobanteArchivo = (file: File): Promise<{ dataUrl: string; nombre: string; tipo: string }> => {
   return new Promise((resolve, reject) => {
@@ -209,10 +215,15 @@ export default function CajaModulo() {
       );
 
       if (dataPacientes.length > 0 && !pacienteSeleccionadoId) {
-        setPacienteSeleccionadoId(dataPacientes[0].id);
-        const profId = dataPacientes[0].profesionalId || (dataProfesionales[0]?.id ?? '');
+        const p0 = dataPacientes[0] as any;
+        setPacienteSeleccionadoId(p0.id);
+        const profId = p0.profesionalId || (dataProfesionales[0]?.id ?? '');
         setProfesionalId(profId);
-        setModalidad(dataPacientes[0].modalidad || 'Presencial');
+        setModalidad(p0.modalidad || 'Presencial');
+
+        const horaInicial = p0.horaAtencion || extraerHoraDeTexto(p0.diasAtencion);
+        if (horaInicial) setHoraTurno(horaInicial);
+        if (p0.fechaAtencion) setFechaTurno(p0.fechaAtencion);
       } else if (dataProfesionales.length > 0 && !profesionalId) {
         setProfesionalId(dataProfesionales[0].id);
       }
@@ -248,10 +259,16 @@ export default function CajaModulo() {
   }, [sesiones]);
 
   const handleSeleccionarPaciente = (p: Paciente) => {
+    const pData = p as any;
     setPacienteSeleccionadoId(p.id);
     const idProf = p.profesionalId || (profesionales[0]?.id ?? '');
     setProfesionalId(idProf);
     setModalidad(p.modalidad || 'Presencial');
+
+    const horaReal = pData.horaAtencion || extraerHoraDeTexto(pData.diasAtencion);
+    if (horaReal) setHoraTurno(horaReal);
+    if (pData.fechaAtencion) setFechaTurno(pData.fechaAtencion);
+
     setTextoBusquedaPaciente('');
     setDropdownPacienteAbierto(false);
   };
