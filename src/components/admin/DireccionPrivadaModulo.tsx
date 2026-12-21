@@ -643,6 +643,21 @@ export default function DireccionPrivadaModulo() {
             </button>
           </div>
 
+          <button
+            type="button"
+            onClick={() => {
+              if (typeof window !== 'undefined') {
+                localStorage.removeItem('ciap_pin_direccion');
+              }
+              setPinCorrecto('2026');
+              setPinIngresado('');
+              setErrorPin(false);
+            }}
+            className="text-[11px] font-semibold text-[#6F7D74] hover:text-[#A8532F] underline cursor-pointer pt-1"
+          >
+            ¿Olvidaste tu PIN? Restablecer a 2026
+          </button>
+
         </div>
       </div>
     );
