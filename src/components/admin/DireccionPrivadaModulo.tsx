@@ -655,7 +655,7 @@ export default function DireccionPrivadaModulo() {
             }}
             className="text-[11px] font-semibold text-[#6F7D74] hover:text-[#A8532F] underline cursor-pointer pt-1"
           >
-            ¿Olvidaste tu PIN? Restablecer a 2026
+            ¿Olvidaste tu PIN? Restablecer
           </button>
 
         </div>
